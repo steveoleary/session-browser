@@ -21,6 +21,11 @@ output: `stats --format json` returns `top_cwds`, which decomposes your own
 filter — read it back before you report a number, and group `list` results by
 their `cwd` field. A filter that matches nothing returns an empty set rather
 than an error, so a typo (`--repo coffe_run`) looks exactly like an answer.
+They also only filter on where a session *started*. A sentinel, `/goal` run or
+handoff started in one project often files issues or edits files in another,
+and `--cwd` on the second hides it. When the user names a source ("one of the
+sentinels raised it"), search that source's sessions too, or search the path itself as
+text alongside your phrase with `--match-all`.
 
 **2. A hit is as often a quotation as a statement.** A transcript records every
 file the agent read, every diff, every pasted doc — not only what someone said.
@@ -44,6 +49,12 @@ mid-session window as a *lead*. Before quoting a decision, read the ending —
 against one, search the phrases people actually use — "I was wrong", "I was
 mistaken", "actually", "correction" — then check that claim and correction
 share a session and that both are `assistant`- or `user`-authored, not `tool`.
+A decision can also be reversed in a *later* session, often the same day. To
+ask "was this reversed, is it still open?", take the deciding entry's
+`timestamp` and pass it to `--since` as ISO 8601, never the next day's date,
+search without `--cwd`, and list the project's open tracker items before you
+say nothing is outstanding. A `--since` set to the day after a 15:00 decision
+missed the 17:10 session that reopened it (30 Nov 2026).
 
 **4. `stats` counts what it discovered, not what is readable.** It never opens
 a transcript, by design — it says so in the payload, `"transcript_health":
