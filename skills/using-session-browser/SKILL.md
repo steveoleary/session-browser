@@ -54,7 +54,7 @@ ask "was this reversed, is it still open?", take the deciding entry's
 `timestamp` and pass it to `--since` as ISO 8601, never the next day's date,
 search without `--cwd`, and list the project's open tracker items before you
 say nothing is outstanding. A `--since` set to the day after a 15:00 decision
-missed the 17:10 session that reopened it (30 Nov 2026).
+skips a 17:10 session that reopened it.
 
 **4. `stats` counts what it discovered, not what is readable.** It never opens
 a transcript, by design — it says so in the payload, `"transcript_health":
@@ -238,9 +238,8 @@ Judgment `--help` does not carry:
   session". When the work is older than your hits, find the floor first with
   `list --provider claude --sort oldest --limit 1` (and for each other
   provider). If the work predates it, say the session is gone and date the work
-  from `git log --all --grep` and the tracker instead. On 1 Dec 2026 a PR built
-  on 21 Sep was hunted through September windows that had no Claude sessions
-  left at all: the floor was 30 Sep.
+  from `git log --all --grep` and the tracker instead. Searching window after
+  window below the floor finds nothing, and every empty one reads as evidence.
 
 ## Baseline Failures To Avoid
 
