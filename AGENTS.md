@@ -607,7 +607,9 @@ npx skills update --global                      # or: npx skills add \
 tree, so an uncommitted edit installed fine; npx reads GitHub, so an unpushed
 change simply does not reach either store. That trade was accepted knowingly
 when the repo went public — the other half of it is that
-nothing byte-verifies the installed copy, so verify by hand:
+nothing byte-verifies the installed copy, so verify by hand. `update` can answer "All global
+skills are up to date" straight after a push while the copy is still stale; when the diff below
+disagrees, run the `add` form, which reinstalls regardless:
 
 ```bash
 diff -r skills/using-session-browser ~/.claude/skills/using-session-browser
