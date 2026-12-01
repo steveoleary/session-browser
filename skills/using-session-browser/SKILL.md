@@ -233,6 +233,14 @@ Judgment `--help` does not carry:
 - `--here` cannot see sessions with no recorded cwd. If its `warnings` says it
   excluded some and they matter, reach them with `--cwd`, a content search, or
   `--provider`.
+- History has a floor per provider: a harness that prunes its own transcripts
+  leaves nothing before a date, and an empty window then looks like "no such
+  session". When the work is older than your hits, find the floor first with
+  `list --provider claude --sort oldest --limit 1` (and for each other
+  provider). If the work predates it, say the session is gone and date the work
+  from `git log --all --grep` and the tracker instead. On 1 Dec 2026 a PR built
+  on 21 Sep was hunted through September windows that had no Claude sessions
+  left at all: the floor was 30 Sep.
 
 ## Baseline Failures To Avoid
 
