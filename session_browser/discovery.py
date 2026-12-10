@@ -2763,5 +2763,9 @@ def discover_all(providers: Iterable[str] | None = None) -> list[Session]:
                 all_sessions.extend(fut.result())
             except Exception as exc:
                 log.warning("Provider %s discovery failed: %s", name, exc)
+    # Newest first; sessions with the same timestamp in id order. A sort on the
+    # timestamp alone kept ties in the order discovery listed the files, which is
+    # the file system's: name order on APFS, hash order on ext4.
+    all_sessions.sort(key=lambda s: s.id)
     all_sessions.sort(key=lambda s: s.sort_key, reverse=True)
     return all_sessions

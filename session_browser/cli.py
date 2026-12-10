@@ -1406,7 +1406,7 @@ def apply_filters(
                 f"no sessions matched, but {len(hidden)} that would have are "
                 f"hidden by the ignore file; pass --no-ignore to include them"
             )
-    out = sorted(out, key=lambda s: s.sort_key, reverse=True)
+    out = sorted(sorted(out, key=lambda s: s.id), key=lambda s: s.sort_key, reverse=True)
     if around is not None:
         # Nearest-first is the order --around asks about; the stable sort
         # keeps equal distances in recency order.
