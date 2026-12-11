@@ -178,6 +178,7 @@ where they disagree, `--help` describes the binary you are actually running.
 | A stable snapshot while other agents are working | add `--until -30m` |
 | Every time an agent ran a command, and what came back | `session-browser calls cue --tool Bash --format text` (`--errors` for failures only) |
 | Which subcommands of it were used, how often | `session-browser calls cue --count-by` |
+| Which skills the model loaded, how often | `session-browser calls 'skill": "' --tool Skill --count-by` — a slash command the user typed is not a Skill call; parsing the `.jsonl` by hand double-counts calls |
 | When something was first said | `search "phrase" --sort first-said` — `--sort oldest` is by last activity; `first_said_at` is on each result |
 | Today's or yesterday's sessions | `--since today`, or `--since yesterday --until yesterday` (local days) |
 | What was left half-done | `session-browser list --since -1w --ending unfinished` — `ending` on every row says completed, unanswered, mid-action or interrupted (null when it cannot say) |
