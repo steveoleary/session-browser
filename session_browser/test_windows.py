@@ -1730,7 +1730,9 @@ class TestClipboardOnWindows:
         world = FakeWindows(monkeypatch)
         loader = windows._user32.__wrapped__
         monkeypatch.setattr(windows, "_user32", lru_cache(maxsize=1)(loader))
-        world.text, world.calls, world.busy = None, [], False
+        world.text, world.calls, world.busy = None, [], 0
+        world.slept = []
+        monkeypatch.setattr(windows.time, "sleep", world.slept.append)
 
         def note(name, answer=1):
             def call(*args):
@@ -1738,6 +1740,10 @@ class TestClipboardOnWindows:
                 return answer(*args) if callable(answer) else answer
 
             return call
+
+        def opens():
+            world.busy -= 1
+            return world.busy < 0
 
         def alloc(flags, size):
             world.block = ctypes.create_string_buffer(size)
@@ -1751,7 +1757,7 @@ class TestClipboardOnWindows:
         for dll, name, answer in (
             ("user32", "CreateWindowExW", 5),
             ("user32", "DestroyWindow", 1),
-            ("user32", "OpenClipboard", lambda owner: int(not world.busy)),
+            ("user32", "OpenClipboard", lambda owner: int(world.opens())),
             ("user32", "EmptyClipboard", 1),
             ("user32", "SetClipboardData", take),
             ("user32", "CloseClipboard", 1),
@@ -1760,6 +1766,7 @@ class TestClipboardOnWindows:
             ("kernel32", "GlobalUnlock", 1),
         ):
             world._load(name=dll)._answers[name] = note(name, answer)
+        world.opens = opens
         return world
 
     def test_text_goes_as_unicode_with_windows_line_ends(self, clipboard):
@@ -1767,10 +1774,16 @@ class TestClipboardOnWindows:
         assert clipboard.text == "wombat › 🦘\r\nburrow\r\nend\0"
         assert clipboard.calls[-2:] == ["CloseClipboard", "DestroyWindow"]
 
-    def test_a_clipboard_another_program_holds_is_a_no(self, clipboard):
-        clipboard.busy = True
+    def test_a_clipboard_another_program_has_open_is_waited_for(self, clipboard):
+        clipboard.busy = 3
+        assert resume.copy_to_clipboard("wombat")
+        assert clipboard.text == "wombat\0"
+
+    def test_one_that_another_program_keeps_is_a_no(self, clipboard):
+        clipboard.busy = 1000
         assert not resume.copy_to_clipboard("wombat")
         assert clipboard.calls[-1] == "DestroyWindow"
+        assert 0.1 < sum(clipboard.slept) < 0.5
 
     def test_no_clipboard_does_not_reach_the_app(self, monkeypatch):
         monkeypatch.setattr(resume.platform, "system", lambda: "Windows")

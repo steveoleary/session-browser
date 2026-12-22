@@ -27,6 +27,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import re
+import time
 from collections.abc import Collection, Iterator, Sequence
 from ctypes import POINTER, byref, c_int32, c_size_t, c_uint16, c_uint32, c_void_p
 from functools import lru_cache
@@ -523,6 +524,11 @@ def _user32():
     return dll
 
 
+# A fifth of a second. A clipboard history or a remote desktop opens it for an
+# instant after every copy, so the second of two in a row can find it taken.
+_CLIPBOARD_TRIES = 10
+
+
 def copy_text(text: str) -> bool:
     """Put *text* on the clipboard. Whether it is there now.
 
@@ -539,8 +545,12 @@ def copy_text(text: str) -> bool:
     if not owner:
         return False
     try:
-        if not user32.OpenClipboard(owner):
-            return False  # another program has it open this moment
+        for _ in range(_CLIPBOARD_TRIES):
+            if user32.OpenClipboard(owner):
+                break
+            time.sleep(0.02)  # another program has it open this moment
+        else:
+            return False
         try:
             user32.EmptyClipboard()
             block = kernel32.GlobalAlloc(_MOVEABLE, len(data))
