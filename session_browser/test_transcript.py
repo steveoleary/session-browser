@@ -2706,6 +2706,21 @@ class TestOpencodeV2:
         ]
         assert entries[3].metadata == {"kind": "error", "is_error": True}
 
+    def test_a_turn_the_person_cancelled_is_not_an_error(self, tmp_path):
+        # Its session's ending says interrupted, and Claude's own marker of a
+        # cancel is not a failure either.
+        error = {"type": "aborted", "message": "Step interrupted"}
+        said = [{"type": "text", "text": "counting"}]
+        _, entry = self._stored(
+            tmp_path,
+            [("assistant", {"content": [], "error": error}, said)],
+            part_table=True,
+            query="interrupted",
+        )
+        assert (entry.role, entry.text) == ("system", "Step interrupted")
+        assert entry.metadata == {"kind": "injected", "subtype": "interrupted"}
+        assert not entry_matches_roles(entry, {"error"})
+
     def test_a_background_shells_result_and_a_nudge_are_kept(self, tmp_path):
         result = (
             '<background-result kind="shell" id="sh_1" state="completed" '

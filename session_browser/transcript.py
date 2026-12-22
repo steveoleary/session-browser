@@ -3482,6 +3482,10 @@ def _opencode_v2_error_entries(
     side of the conversation wrote it, and dated when the message closed,
     which is when the error came.
 
+    A cancel is no failure: the session's ending calls it interrupted, and
+    here it takes the shape of Claude's "[Request interrupted by user]", so
+    that a read of what went wrong does not return what the person stopped.
+
     The text is the message alone. The type goes in the metadata rather than
     in front of it, because the two are separate values of the raw row and a
     phrase across the join is one the raw prefilter would rule out.
@@ -3493,9 +3497,12 @@ def _opencode_v2_error_entries(
     if not isinstance(text, str) or not text:
         return
     closed = _opencode_dict(msg.get("time")).get("completed")
-    metadata = {"kind": "error", "is_error": True}
-    if kind:
-        metadata["type"] = kind
+    if kind == "aborted":
+        metadata = {"kind": "injected", "subtype": "interrupted"}
+    else:
+        metadata = {"kind": "error", "is_error": True}
+        if kind:
+            metadata["type"] = kind
     yield TranscriptEntry("system", text, _opencode_time(closed, written), metadata)
 
 
