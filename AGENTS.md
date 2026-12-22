@@ -26,7 +26,7 @@ source .venv/bin/activate
 python -m pytest session_browser/ -q -n 6 --dist loadgroup
 ```
 
-The whole suite takes about 45 seconds that way (1,790 tests, 2026-12-22).
+The whole suite takes about 45 seconds that way (2,400 tests, 2026-12-22).
 Without `-n` it runs one test at a time and takes several minutes, past an agent
 harness's default 2-minute command timeout, which kills it with exit 137 and no
 output. `--dist loadgroup` keeps `test_performance.py` on one worker; without it
