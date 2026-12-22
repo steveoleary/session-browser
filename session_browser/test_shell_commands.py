@@ -15,6 +15,7 @@ from session_browser.shell_commands import (
     call_commands,
     call_scripts,
     js_strings,
+    script_dirs,
     script_paths,
     split_script,
 )
@@ -395,6 +396,18 @@ class TestScriptPaths:
             *("/b", "/c", "/c/y"),
         ]
 
+    @pytest.mark.parametrize(
+        ("script", "dirs"),
+        [
+            ("ls b", ["/a"]),
+            ("cd b && ls; cd c; cd ..", ["/a", "/a/b", "/a/b/c"]),
+            ("(cd /b); bash -c 'cd c; ls'", ["/a", "/b", "/a/c"]),
+            ("cd -; cd x", ["/a", None]),
+        ],
+    )
+    def test_the_directories_a_script_stands_in(self, script, dirs):
+        assert script_dirs(script, "/a") == dirs
+
     def test_the_name_of_a_command_is_no_path(self):
         assert list(script_paths("frob; sudo -n frob; ls frob", "/a")) == [
             *("/a/sudo", "/a/-n", "/a/frob"),
@@ -406,7 +419,7 @@ class TestScriptPaths:
         for _ in range(2000):
             script = "".join(rnd.choices(SHELL_PIECES, k=rnd.randint(1, 40)))
             assert all(path[0] == "/" for path in script_paths(script, "/a"))
-            assert _WordReader(script, 0).split() == split_script(script)
+            assert _WordReader(script, 0, "/a").split() == split_script(script)
 
 
 def test_js_strings_are_unescaped():

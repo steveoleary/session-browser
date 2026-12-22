@@ -101,6 +101,23 @@ class TestWhatCounts:
         moved = {"patchText": patch_text, "workdir": "/srv"}
         assert touches(_call(tool, moved)) is path.startswith("/")
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cd /Users/test && apply_patch <<'EOF'\n{}\nEOF",
+            "cd /Users/test\napply_patch '{}'",
+            "cd ..; bash -lc \"apply_patch <<'EOF'\n{}\nEOF\"",
+            "bash -lc \"cd .. && apply_patch <<'EOF'\n{}\nEOF\"",
+        ],
+    )
+    def test_a_patch_names_files_from_where_its_script_goes(self, command):
+        patch_text = "*** Begin Patch\n*** Update File: proj/a.py\n@@\n-x\n+y"
+        command = command.format(patch_text)
+        assert touches(_bash(command))
+        source = f"await tools.exec_command({{cmd: {json.dumps(command)}}})"
+        assert touches(_call("exec", source))
+        assert not touches(_bash(f"apply_patch <<'EOF'\n{patch_text}\nEOF"))
+
     def test_a_patch_that_moves_a_file(self):
         moved = "*** Begin Patch\n*** Update File: x\n*** Move to: ../proj/x\n"
         assert touches(_call("apply_patch", moved))

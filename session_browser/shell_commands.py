@@ -9,6 +9,7 @@ apart:
     split_script(script)       the commands in one script, in source order
     call_commands(tool, text)  both, for a caller that wants only commands
     script_paths(script, cwd)  what each word of a script names, as a path
+    script_dirs(script, cwd)   the directories a script stands in
 
 Each command is a :class:`ShellCommand`: its words unquoted, and its own source
 text. Nothing is executed and nothing is expanded -- ``$HOME/bin/frob`` stays
@@ -950,13 +951,19 @@ def script_paths(script: str, cwd: str | None) -> Iterator[str]:
     from where a ``cd`` before it in the script went. Left out: a heredoc's
     body, and the bare name of a command, which is looked up on PATH.
     """
-    reader = _WordReader(script, 0)
-    reader.where = cwd
+    reader = _WordReader(script, 0, cwd)
     reader.split()
     for word, where in reader.words:
         for part in (word, word.partition("=")[2]):
             if part and (path := resolve_path(part, where)) is not None:
                 yield path
+
+
+def script_dirs(script: str, cwd: str | None) -> list[str | None]:
+    """*cwd*, and each directory that a ``cd`` in *script* goes to."""
+    reader = _WordReader(script, 0, cwd)
+    reader.split()
+    return list(dict.fromkeys(reader.stood))
 
 
 class _WordReader(_Splitter):
@@ -966,14 +973,16 @@ class _WordReader(_Splitter):
     far more scripts, pays nothing for it.
     """
 
-    def __init__(self, script: str, depth: int):
+    def __init__(self, script: str, depth: int, cwd: str | None):
         super().__init__(script, depth)
+        self.where = cwd
+        # These two are shared with the scripts found inside this one.
         self.words: list[tuple[str, str | None]] = []
-        self.where: str | None = None
+        self.stood = [cwd]
 
     def _nested_script(self, script: str) -> _Splitter:
-        inner = _WordReader(script, self.depth)
-        inner.words, inner.where = self.words, self.where
+        inner = _WordReader(script, self.depth, self.where)
+        inner.words, inner.stood = self.words, self.stood
         return inner
 
     def _commands(self, closer: str) -> None:
@@ -1000,6 +1009,7 @@ class _WordReader(_Splitter):
             if argv[0] == "cd":
                 to = next((w for w in argv[1:] if w == "-" or w[:1] != "-"), "~")
                 self.where = None if to == "-" else resolve_path(to, self.where)
+                self.stood.append(self.where)
         return fresh
 
 

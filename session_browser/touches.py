@@ -20,7 +20,13 @@ from collections.abc import Iterable, Iterator
 
 from . import transcript
 from .discovery import Session
-from .shell_commands import call_scripts, js_strings, resolve_path, script_paths
+from .shell_commands import (
+    call_scripts,
+    js_strings,
+    resolve_path,
+    script_dirs,
+    script_paths,
+)
 from .transcript import TranscriptEntry, TranscriptUnreadable
 
 # The input fields that held a path, over 148,742 calls of five providers'
@@ -197,7 +203,9 @@ def _call_paths(
         yield at, False
         for script in scripts:
             if _PATCH in script:
-                yield from _patched(script, at)
+                # Where it had got to by the patch is not followed.
+                for where in script_dirs(script, at):
+                    yield from _patched(script, where)
             for path in script_paths(script, at):
                 yield path, True
 
