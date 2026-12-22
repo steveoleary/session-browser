@@ -204,6 +204,87 @@ class TestWindow:
         assert "excluded 1 message(s) with no time" in warning
 
 
+class TestCopies:
+    """A message several sessions hold is reported from the first."""
+
+    @pytest.fixture
+    def resumed(self, cli):
+        """``new`` goes on from ``old`` in a file that starts with its copy."""
+        said = [("user", "05T10:00", "one"), ("user", "05T11:00", "two")]
+        old = cli.add("old", said)
+        new = cli.add("new", [*said, ("user", "05T12:00", "three")])
+        old.continued_in, new.continued_from = new.id, old.id
+        cli.sessions.reverse()
+        return cli
+
+    def places(self, payload) -> list[str]:
+        return [f"{m['id'].split(':')[1]} {m['text']}" for m in payload["messages"]]
+
+    def test_a_resumed_conversation_is_told_once(self, resumed):
+        found = resumed()
+        assert self.places(found) == ["new three", "old two", "old one"]
+        [warning] = found["warnings"]
+        assert warning.startswith("left out 2 copies")
+        # Counted within the window only.
+        found = resumed("--since", "2026-06-05T10:30")
+        assert found["warnings"][0].startswith("left out 1 copies")
+
+    def test_the_old_file_is_first_even_when_it_was_written_to_last(self, resumed):
+        resumed.sessions[-1].updated_at = _day("06T10:00")
+        assert self.places(resumed())[1:] == ["old two", "old one"]
+
+    def test_the_copy_answers_when_the_first_is_filtered_out(self, resumed):
+        resumed.sessions[-1].cwd = "/elsewhere"
+        assert self.places(resumed("--cwd", "/p")) == [
+            "new three",
+            "new two",
+            "new one",
+        ]
+
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            (("--after", "old"), ["new three"]),
+            (("--after", "old:1"), ["new three"]),
+            (("--after", "old:0"), ["new three", "old two"]),
+            (("--before", "old"), []),
+            (("--before", "old:1"), ["old one"]),
+            (("--around", "old"), ["new three"]),
+        ],
+    )
+    def test_an_anchors_own_words_do_not_come_back_as_a_copy(
+        self, resumed, argv, expected
+    ):
+        """They share the anchor's time, so the window alone would let in the
+        copy of the very message it starts after."""
+        assert self.places(resumed(*argv)) == expected
+
+    def test_a_person_said_it_before_a_subagent_did(self, cli):
+        said = [("user", "05T10:00", "review the wombat")]
+        cli.add("reviewer", said, provider="codex", subagent_kind="review")
+        cli.add("root", [("user", "05T10:01", "hi"), *said], start=_day("05T09:00"))
+        assert self.places(cli()) == ["root hi", "root review the wombat"]
+        cli.add("a", [("user", "05T10:02", "go")], subagent_kind="builder")
+        cli.add("b", [("user", "05T10:02", "go")], subagent_kind="builder")
+        assert self.places(cli())[0] == "a go"
+
+    def test_what_only_looks_like_a_copy_is_not_one(self, cli):
+        cli.add("a", [("user", "05T10:00", "go"), ("user", "05T10:00", "go")])
+        cli.add("b", [("user", "05T10:01", "go"), ("assistant", "05T10:00", "go")])
+        # No time to share.
+        cli.add("c", [("user", "", "go")], end=_day("05T10:00"))
+        cli.add("d", [("user", "", "go")], end=_day("05T10:00"))
+        found = cli("--role", "user,assistant")
+        assert len(found["messages"]) == 6
+        assert not [w for w in found["warnings"] if "copies" in w]
+
+    def test_an_anchor_that_cannot_be_read_is_not_part_of_the_answer(self, resumed):
+        os.unlink(resumed.sessions[-1].content_path)
+        found = resumed("--after", "old")
+        assert found["skipped"] == []
+        assert self.places(found) == ["new three", "new two"]
+
+
 class TestRecords:
     def test_a_record_says_where_and_by_whom(self, talks):
         talks.add(

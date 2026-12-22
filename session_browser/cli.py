@@ -608,6 +608,11 @@ out, for what a person typed.
 conversation around it. "text" is the entry as get prints it, except that a Pi
 skill expansion, a whole skill file nobody typed, is "/skill:NAME" and what was
 typed after it. "text_chars" is its full length, clipped or not.
+A message that several sessions hold is reported once, from the one that said
+it first, and a warning counts the copies. A Claude conversation resumed into a
+new file starts with a copy of the old one, and one prompt can be put to several
+sessions at once (a workflow's agents, a Codex /review). A copy has the same
+role, time and text; the same words typed twice are two messages.
 With --output, stdout is output_confirmation; text output prints only "wrote".
 """.format(
     text=_text_column_contract(
@@ -3402,6 +3407,17 @@ def _messages_in(
     """The messages of *sessions* that the window and the roles keep, each
     with the time that places it, and the sessions that could not be read.
 
+    One that several sessions hold, with the same role, time and text, is
+    given once, as the first session's. Of 8,206 user messages in 3,213
+    sessions, 120 were such copies (2026-12-22), and all were one thing said
+    once: 103 a workflow's relay of the person's request to each of its
+    agents, 8 a prompt put to several Pi models at once, 3 a Codex /review,
+    which its reviewer's session records too, and 6 the history that a Claude
+    conversation resumed into a new file starts with. That one copied 238
+    tool entries as well. Two alike in one session stay, as get shows them:
+    parallel calls answer alike at one time. Not caught: three old Codex
+    forks, whose copy of the history has times of its own.
+
     Every entry of a session is loaded to keep a few of them. Reading only
     the wanted entries' bytes, by the sizes in the cache's index, would halve
     that: over 60 days, 1,097 cached sessions and 246 MB of text, 0.14 s for
@@ -3409,26 +3425,47 @@ def _messages_in(
     to read a session."""
     found = []
     skipped = []
-    untimed = unplaced = 0
+    untimed = unplaced = copies = 0
+    first: dict[tuple[str, str, str], Session] = {}
+    # An anchor that is left out still said what it said: a copy of it in the
+    # session that went on from there is not that session's.
+    left_out = {id(s) for s in bounds.leave_out}
     cache_entries(sessions)
-    for s in sessions:
+    for s in sorted([*sessions, *bounds.leave_out], key=_said_it_first):
         try:
             entries = load_transcript(s).entries
         except (TranscriptUnreadable, OSError) as exc:
-            skipped.append(SessionSearchResult(s, unreadable=True, warnings=[str(exc)]))
+            if id(s) not in left_out:
+                skipped.append(
+                    SessionSearchResult(s, unreadable=True, warnings=[str(exc)])
+                )
             continue
         for i, entry in enumerate(entries):
             if not entry_matches_roles(entry, roles):
                 continue
             said = _parse_ts(entry.timestamp)
+            owner = s
+            if said is not None:
+                key = (entry.role, entry.timestamp, entry.text)
+                owner = first.setdefault(key, s)
+            if id(s) in left_out:
+                continue
             when = said or _session_time(s)
             if not bounds.holds_message(s, i, when):
                 unplaced += when is None
                 continue
             if args.no_commands and is_command_noise(entry):
                 continue
+            if owner is not s:
+                copies += 1
+                continue
             untimed += said is None
             found.append((when or _NO_TIME, s, i, entry))
+    if copies:
+        warnings.append(
+            f"left out {copies} copies of messages that another session said "
+            f"first, at the same time in the same words"
+        )
     if untimed:
         warnings.append(
             f"{untimed} message(s) have no time of their own and are placed by "
@@ -3444,6 +3481,21 @@ def _messages_in(
 
 
 _NO_TIME = datetime.min.replace(tzinfo=UTC)
+
+
+def _said_it_first(s: Session) -> tuple:
+    """Puts the session a message was said in before those that hold a copy.
+
+    A person's session before a subagent's, then the older. A resumed
+    conversation's new file starts when the old one did, having copied it, so
+    there the one that continues another comes second."""
+    return (
+        bool(s.subagent_kind),
+        s.created_at or "",
+        s.continued_from is not None,
+        s.updated_at or "",
+        s.id,
+    )
 
 
 def _as_typed(entry: TranscriptEntry) -> str:
