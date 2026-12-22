@@ -2228,6 +2228,25 @@ def _oc_iso(ms: int) -> str:
     return datetime.fromtimestamp((OC_T0 + ms) / 1000, tz=UTC).isoformat()
 
 
+def test_opencode_entries_of_one_minute_cost_one_calendar_date(monkeypatch):
+    """Every search formats all of them again. The loop probe cannot hold this:
+    the date is worked out in C, so doing it per entry is fewer opcodes."""
+    stamps = [OC_T0 // 60_000 * 60_000 + ms for ms in (0, 7, 1000, 59_999)]
+    dated = []
+    convert = transcript_mod._epoch_ms_to_iso
+    monkeypatch.setattr(
+        transcript_mod, "_epoch_ms_to_iso", lambda ms: dated.append(ms) or convert(ms)
+    )
+    transcript_mod._opencode_minute.cache_clear()
+    assert [transcript_mod._opencode_time(ms) for ms in stamps] == [
+        convert(ms) for ms in stamps
+    ]
+    assert len(dated) == 1
+    assert transcript_mod._opencode_time(10**20, OC_T0) == ""  # no such year
+    assert transcript_mod._opencode_time(None, 0, OC_T0) == _oc_iso(0)
+    assert transcript_mod._opencode_time(-1) == convert(-1)
+
+
 def _text_blocks(*texts: str) -> list[dict]:
     return [{"type": "text", "text": text} for text in texts]
 

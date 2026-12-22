@@ -3317,11 +3317,27 @@ def _opencode_entries_from_rows(
 
 def _opencode_time(*stamps) -> str:
     """The first of *stamps*, epoch milliseconds, that is a time, spelled as
-    discovery spells an OpenCode session's own; "" when none is."""
+    discovery spells an OpenCode session's own; "" when none is.
+
+    A calendar date is worked out once a minute and not once an entry: every
+    search formats every one of these, OpenCode being in no cache, and a call
+    to _epoch_ms_to_iso for each was a tenth of turning 1.x rows into entries.
+    """
     for ms in stamps:
         if type(ms) is int and ms:
-            return _epoch_ms_to_iso(ms)
+            minute, rest = divmod(ms, 60_000)
+            if not (start := _opencode_minute(minute)):
+                return ""
+            second, ms = divmod(rest, 1000)
+            fraction = f".{ms:03}000" if ms else ""
+            return f"{start}:{second:02}{fraction}+00:00"
     return ""
+
+
+@lru_cache(maxsize=1024)
+def _opencode_minute(minute: int) -> str:
+    """2026-06-05T10:00 for a count of minutes since the epoch."""
+    return _epoch_ms_to_iso(minute * 60_000)[:16]
 
 
 def _opencode_part_entries(
