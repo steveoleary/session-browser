@@ -956,7 +956,7 @@ class TestLiveOnWindows:
         other = self._session("ses_a", "opencode", cwd=str(world.folder))
 
         def refused(s, why):
-            with pytest.raises(deletion.DeleteRefused, match=f"did not say {why}.*{s}"):
+            with pytest.raises(deletion.DeleteRefused, match=f"^{s} .* tell {why}$"):
                 deletion.plan_delete(sessions[s], [])
 
         sessions = {"codex": codex, "opencode": other}
@@ -967,7 +967,7 @@ class TestLiveOnWindows:
         refused("codex", "which files it has open")
         # One run as administrator says what it was told, and not where it is.
         self._add(world, 12, "opencode.exe", "opencode", world.folder, **{"32-bit": 1})
-        refused("opencode", "which directory one runs in")
+        refused("opencode", "which folder it is in")
         world.walk_ends_with = 8  # ERROR_NOT_ENOUGH_MEMORY, not the end
         refused("codex", "what is running")
         refused("opencode", "what is running")
@@ -988,14 +988,18 @@ class TestLiveOnWindows:
         # No command lines: what this node runs may be a pi, and in here.
         self._add(world, 8, "node.exe", r"node C:\bin\pi", world.folder)
         world.no_command_lines = True
-        with pytest.raises(deletion.DeleteRefused, match="cannot tell"):
-            deletion._pi_running_in(str(world.folder))
-        # With nothing running that could be one, there is nothing to ask.
+        sid = "0199a213-81c0-7800-8aa1-bbab2a035a53"
+        pi = self._session(sid, "pi", cwd=str(world.folder), content_path="x")
+        with pytest.raises(deletion.DeleteRefused, match="cannot tell what is running"):
+            deletion.plan_delete(pi, [])
+        # With nothing running that could be one, there is nothing to ask, and
+        # it goes on to the next thing that is wrong with this one.
         world.processes.clear()
-        assert not deletion._pi_running_in(str(world.folder))
+        with pytest.raises(deletion.DeleteRefused, match="Unexpected transcript"):
+            deletion.plan_delete(pi, [])
         world.walk_ends_with = 8  # the process table itself cannot be read
-        with pytest.raises(deletion.DeleteRefused, match="cannot tell"):
-            deletion._pi_running_in(str(world.folder))
+        with pytest.raises(deletion.DeleteRefused, match="cannot tell what is running"):
+            deletion.plan_delete(pi, [])
 
 
 def test_live_marks_nothing_when_windows_cannot_be_asked(monkeypatch):

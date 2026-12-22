@@ -7,7 +7,9 @@ the machine that runs the suite is not the suite's business.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -303,17 +305,70 @@ def test_delete_refuses_a_live_codex_session():
         deletion.plan_delete(s, [])
 
 
-def test_delete_goes_ahead_when_the_probe_cannot_say(monkeypatch):
-    # But on Windows, where test_windows.py has it refused.
-    monkeypatch.setattr(live.sys, "platform", "linux")
-    s = Session(
-        id="0199a213-81c0-7800-8aa1-bbab2a035a53",
-        provider="codex",
-        content_path=ROLLOUT,
-    )
+@pytest.mark.parametrize("system", ["darwin", "linux", "win32"])
+def test_no_delete_when_what_a_running_agent_holds_cannot_be_found_out(
+    monkeypatch, system
+):
+    monkeypatch.setattr(live.sys, "platform", system)
     monkeypatch.setattr(deletion.shutil, "which", lambda name: f"/bin/{name}")
+    sid = "0199a213-81c0-7800-8aa1-bbab2a035a53"
+    codex = Session(id=sid, provider="codex", content_path=ROLLOUT)
+    pi = Session(id=sid, provider="pi", cwd="/p", content_path="/p.jsonl")
+
+    def refused(session, why):
+        with pytest.raises(DeleteRefused) as refusal:
+            deletion.plan_delete(session, [])
+        assert str(refusal.value) == (
+            f"{session.provider} may have this open, so exit it first: cannot tell {why}"
+        )
+
+    running = _procs(("codex", ("codex",)), ("pi", ("node", "pi")))
+    with (
+        patch.object(live, "agent_processes", return_value=running),
+        patch.object(live, "_open_transcripts", return_value=None),
+        patch.object(live, "_process_places", return_value={}),
+    ):
+        refused(codex, "which files it has open")
+        refused(pi, "which folder it is in")
     with patch.object(live, "agent_processes", return_value=None):
-        assert deletion.plan_delete(s, []).command
+        refused(codex, "what is running")
+        refused(pi, "what is running")
+
+
+def test_delete_goes_ahead_where_no_process_can_be_read_at_all(monkeypatch):
+    """Or it would be refused for good, on a system this was not written for."""
+    monkeypatch.setattr(live.sys, "platform", "freebsd15")
+    monkeypatch.setattr(deletion.shutil, "which", lambda name: f"/bin/{name}")
+    sid = "0199a213-81c0-7800-8aa1-bbab2a035a53"
+    s = Session(id=sid, provider="codex", content_path=ROLLOUT)
+    assert live.agent_processes() is None
+    assert deletion.plan_delete(s, []).command
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith(("darwin", "linux")),
+    reason="test_windows.py has a real process there",
+)
+def test_what_a_real_process_has_open_and_where_it_is(tmp_path):
+    rollout = tmp_path / "rollout-1.jsonl"
+    hold = "import sys; f = open(sys.argv[1], 'a'); print('up', flush=True); input()"
+    before = time.time()
+    held = subprocess.Popen(
+        [sys.executable, "-c", hold, str(rollout)],
+        cwd=tmp_path,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    assert held.stdout.readline() == b"up\n"
+    real = live._realpath(str(rollout))
+    assert live._open_transcripts([held.pid], []) == {real}
+    folder, started = live._process_places([held.pid])[held.pid]
+    assert folder == live._realpath(str(tmp_path))
+    assert before - live._START_SLACK <= started <= time.time()
+    held.communicate(b"\n")
+    # It has ended, which is an answer, and not a question that failed.
+    assert live._open_transcripts([held.pid], []) == set()
+    assert live._process_places([held.pid]) == {}
 
 
 # -- CLI ----------------------------------------------------------------------

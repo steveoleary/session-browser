@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from session_browser import compressed, deletion, paths
+from session_browser import compressed, deletion, live, paths
 from session_browser.deletion import DeleteFailed, DeleteRefused
 from session_browser.discovery import Session, scan_claude
 
@@ -535,30 +535,26 @@ class TestPiDelete:
             deletion.plan_delete(Session(id="01", provider="pi"), [])
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="Windows has neither; test_windows.py tries what is asked there",
-)
-def test_pi_running_in_reads_ps_then_lsof(monkeypatch, tmp_path):
-    """Only processes whose program is pi are asked about, and a cwd match
-    is judged on resolved paths (/tmp vs /private/tmp on macOS)."""
-    calls = []
-
-    def fake_run(argv, **_kw):
-        calls.append(argv)
-        out = (
-            "  101 node /opt/homebrew/bin/pi -p hello\n"
-            "  102 node /usr/lib/other/server.js\n"
-            "  103 /usr/bin/vim pi\n"
-            if argv[0] == "ps"
-            else f"p101\nn{tmp_path}\n"
-        )
-        return subprocess.CompletedProcess(argv, 0, out, "")
-
-    monkeypatch.setattr(deletion.subprocess, "run", fake_run)
-    assert deletion._pi_running_in(str(tmp_path))
-    assert calls[1][-1] == "101"
-    assert not deletion._pi_running_in(str(tmp_path / "elsewhere"))
+def test_a_pi_in_the_folder_or_nobody_knows_where_may_have_the_session(
+    monkeypatch, tmp_path
+):
+    running = [live.AgentProcess(8, "pi", ("node", "pi"))]
+    running.append(live.AgentProcess(12, "opencode", ("opencode",)))
+    here = live._realpath(str(tmp_path))
+    places = {8: (here, 0.0), 12: (here + "-other", 0.0)}
+    monkeypatch.setattr(live, "agent_processes", lambda: running)
+    monkeypatch.setattr(
+        live,
+        "_process_places",
+        lambda pids: {p: places[p] for p in pids if p in places},
+    )
+    # By the place itself, however its path is written.
+    assert deletion._pi_running_in(str(tmp_path / "a" / ".."))
+    assert not deletion._pi_running_in(str(tmp_path) + "-other")
+    del places[8]
+    assert deletion._pi_running_in(str(tmp_path) + "-other")
+    del running[0]
+    assert not deletion._pi_running_in(str(tmp_path))
 
 
 # ---------------------------------------------------------------------------

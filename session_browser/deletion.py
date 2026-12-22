@@ -44,18 +44,17 @@ A subagent is never deleted on its own -- its parent's transcript still holds
 the spawning call -- and a session that is still running is refused, since
 its process would go on appending to a transcript that no longer exists, or
 hold a thread its own tool was just asked to remove. Running is asked afresh
-of ``live`` at the moment of the delete, for every provider; Pi's check below
-goes further, since a Pi process rarely names the session it holds.
+of ``live`` at the moment of the delete, for every provider, and when an agent
+is running that will not say what it holds the delete is refused as well. Pi's
+check below goes further, since a Pi process rarely names the session it holds.
 """
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import uuid
 from collections.abc import Iterable
@@ -119,17 +118,18 @@ def plan_delete(session: Session, sessions: Iterable[Session]) -> DeletePlan:
         raise DeleteRefused(
             "This is a subagent; delete the session that spawned it instead"
         )
-    unasked = live.fill_live([session], refresh=True)
+    unknown = live.fill_live([session], refresh=True)
     if session.live:
         raise DeleteRefused(
             f"This session is still running, {live.describe(session)}; exit it first"
         )
-    if sys.platform == "win32" and session.provider in unasked:
-        # Ordinary there, where a terminal is often run as administrator, and
-        # closing an agent costs less than a session deleted under one.
+    if session.provider in unknown:
+        # On Windows that is ordinary, for an agent run as administrator, and
+        # closing one costs less than a session deleted under it.
+        # What to do comes first: a narrow terminal cuts the line short.
         raise DeleteRefused(
-            f"Windows did not say {unasked[session.provider]}, so this cannot tell "
-            f"whether {session.provider} has the session open; exit it first"
+            f"{session.provider} may have this open, so exit it first: "
+            f"cannot tell {unknown[session.provider]}"
         )
     subagents = _count_descendants(session, sessions)
     if session.provider == "claude":
@@ -444,64 +444,12 @@ def _pi_running_in(cwd: str) -> bool:
 
     Pi leaves no marker naming the session it has open, so this is the
     closest honest answer: any pi working in the session's directory might
-    be that session. A machine without ps or lsof answers no, as the Claude
-    check does when there is no marker to read. Windows has neither to be
-    without: not being told there is a call that failed, and the delete is
-    refused.
+    be that session, and so might one that does not say where it is.
     """
-    if sys.platform == "win32":
-        procs = live.agent_processes()
-        if procs is None:
-            raise DeleteRefused(
-                "Windows did not say what is running, so this cannot tell "
-                "whether pi has the session open"
-            )
-        running = [p.pid for p in procs if p.agent == "pi"]
-        places = live._process_places(running)
-        want = live._realpath(cwd)
-        # One whose directory Windows will not give may be in this one, and
-        # closing a pi costs less than a session half deleted.
-        return any(pid not in places or places[pid][0] == want for pid in running)
-    try:
-        ps = subprocess.run(
-            ["ps", "-axo", "pid=,args="],
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    pids = []
-    for line in ps.stdout.splitlines():
-        pid, _, args = line.strip().partition(" ")
-        argv = [Path(a).name for a in args.split()[:2]]
-        # Pi runs as `node .../bin/pi ...` (its shebang is env node), or as
-        # `pi` itself where the kernel reports the script. An argument named
-        # pi to some other program (`vim pi`) is not a pi process.
-        if argv[:1] == ["pi"] or (
-            argv[:1] in (["node"], ["bun"]) and argv[1:] == ["pi"]
-        ):
-            pids.append(pid)
-    if not pids:
-        return False
-    try:
-        lsof = subprocess.run(
-            ["lsof", "-a", "-d", "cwd", "-Fn", "-p", ",".join(pids)],
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    want = os.path.realpath(cwd)
-    return any(
-        line.startswith("n") and os.path.realpath(line[1:]) == want
-        for line in lsof.stdout.splitlines()
-    )
+    running = [p.pid for p in live.agent_processes() or () if p.agent == "pi"]
+    places = live._process_places(running)
+    want = live._realpath(cwd)
+    return any(pid not in places or places[pid][0] == want for pid in running)
 
 
 # ---------------------------------------------------------------------------

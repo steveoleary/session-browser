@@ -25,9 +25,11 @@ saying False would be a guess.
 Cheap and quiet by construction. The process table is read through the
 kernel's own calls (``proc_listallpids`` and ``sysctl`` on macOS, ``/proc``
 on Linux): about 2 ms for 840 processes here, 2026-11-24, with no
-subprocess. ``lsof`` runs only when a Codex process exists, for those pids
-alone (13 ms). Any failure marks nothing: a session is never called live, or
-not live, on the strength of a probe that did not work.
+subprocess. ``lsof`` runs only on macOS when a Codex process exists, for those
+pids alone (13 ms); Linux has the same in ``/proc``. Any failure marks nothing:
+a session is never called live, or not live, on the strength of a probe that
+did not work. What could not be found out is said, though, and a delete is
+refused for it.
 
 On Windows ``windows.py`` answers the same questions. There is no ``lsof``, so
 which rollout a Codex holds open is asked of the Restart Manager, a file at a
@@ -169,6 +171,10 @@ def _npm_package(script: str) -> str:
     return inside.partition("/")[0]
 
 
+def _system_is_known() -> bool:
+    return sys.platform in ("darwin", "win32") or sys.platform.startswith("linux")
+
+
 def agent_processes() -> list[AgentProcess] | None:
     """Every running agent process, or None when the process table cannot be
     read on this machine."""
@@ -251,6 +257,7 @@ def _darwin_argv(ctypes, libc, pid: int) -> list[str]:
 
 def _linux_processes() -> list[tuple[int, list[str]]]:
     out = []
+    user = os.geteuid()
     for entry in os.scandir("/proc"):
         if not entry.name.isdigit():
             continue
@@ -258,6 +265,10 @@ def _linux_processes() -> list[tuple[int, list[str]]]:
             with open(f"/proc/{entry.name}/comm", "rb") as fh:
                 name = fh.read().strip().decode(errors="replace")
             if bare_name(name) not in _CANDIDATE_NAMES:
+                continue
+            # Another user's has that user's sessions, and will not say where
+            # it runs. macOS does not even give its arguments.
+            if user and os.stat(entry.path).st_uid != user:
                 continue
             with open(f"/proc/{entry.name}/cmdline", "rb") as fh:
                 raw = fh.read()
@@ -269,6 +280,11 @@ def _linux_processes() -> list[tuple[int, list[str]]]:
     return out
 
 
+# By its full path, since what starts a program may leave /usr/sbin out of PATH.
+_LSOF = "/usr/sbin/lsof"
+_TRANSCRIPTS = (".jsonl", ".jsonl.zst")
+
+
 def _open_transcripts(pids: list[int], among: Iterable[str]) -> set[str] | None:
     """Real paths of the transcripts *pids* hold open, or None if that cannot
     be read. *among* is the transcripts it matters for, which only Windows
@@ -277,10 +293,12 @@ def _open_transcripts(pids: list[int], among: Iterable[str]) -> set[str] | None:
         return set()
     if sys.platform == "win32":
         return _windows_open_transcripts(pids, among)
+    if sys.platform.startswith("linux"):
+        return _linux_open_transcripts(pids)
     wanted = ",".join(str(p) for p in pids)
     try:
         result = subprocess.run(
-            ["lsof", "-n", "-P", "-Fn", "-p", wanted],
+            [_LSOF, "-n", "-P", "-Fn", "-p", wanted],
             capture_output=True,
             encoding="utf-8",
             errors="replace",
@@ -297,8 +315,26 @@ def _open_transcripts(pids: list[int], among: Iterable[str]) -> set[str] | None:
     return {
         os.path.realpath(line[1:])
         for line in result.stdout.splitlines()
-        if line.startswith("n") and line.endswith((".jsonl", ".jsonl.zst"))
+        if line.startswith("n") and line.endswith(_TRANSCRIPTS)
     }
+
+
+def _linux_open_transcripts(pids: list[int]) -> set[str] | None:
+    # From /proc, which is where lsof reads it, and not every Linux has that.
+    found = set()
+    for pid in pids:
+        folder = f"/proc/{pid}/fd"
+        try:
+            opened = os.listdir(folder)
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # it has ended since the scan
+        except OSError as exc:
+            log.debug("could not read what process %s has open: %s", pid, exc)
+            return None
+        for number in opened:
+            with contextlib.suppress(OSError):  # closed since
+                found.add(os.readlink(f"{folder}/{number}"))
+    return {path for path in found if path.endswith(_TRANSCRIPTS)}
 
 
 def _windows_open_transcripts(pids: list[int], among: Iterable[str]) -> set[str] | None:
@@ -326,9 +362,10 @@ def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> dict[str
     unless *refresh* asks for them again -- what a guard about to act
     on the answer wants. Everything else is asked of the process table, once.
 
-    What could not be asked is returned, by agent. A session of one that is
-    not in there and is left at None is one that no running process was seen
-    to hold, though all of them were looked at.
+    What could not be found out is returned, by agent. A session of one that
+    is not in there and is left at None is one that no running process was seen
+    to hold, though all of them were looked at. (On a system whose processes
+    are not read here at all, nothing is ever in there.)
     """
     sessions = list(sessions)
     if refresh:
@@ -348,8 +385,8 @@ def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> dict[str
         return {}
     procs = agent_processes()
     if procs is None:
-        return dict.fromkeys(_AGENTS, "what is running")
-    unasked = {}
+        return dict.fromkeys(_AGENTS, "what is running") if _system_is_known() else {}
+    unknown = {}
     by_agent: dict[str, list[AgentProcess]] = {}
     for proc in procs:
         by_agent.setdefault(proc.agent, []).append(proc)
@@ -361,13 +398,13 @@ def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> dict[str
             (s.content_path for s in others if s.provider in _HOLDS_TRANSCRIPT_OPEN),
         )
         if open_paths is None:
-            unasked |= dict.fromkeys(_HOLDS_TRANSCRIPT_OPEN, "which files it has open")
+            unknown |= dict.fromkeys(_HOLDS_TRANSCRIPT_OPEN, "which files it has open")
     unnamed = [
         p for p in procs if p.agent in _PLACED_BY_FOLDER and not _names_one(p, others)
     ]
     places = _process_places([p.pid for p in unnamed]) if unnamed else {}
-    unasked |= {
-        p.agent: "which directory one runs in" for p in unnamed if p.pid not in places
+    unknown |= {
+        p.agent: "which folder it is in" for p in unnamed if p.pid not in places
     }
     for s in others:
         running = by_agent.get(s.provider)
@@ -387,7 +424,7 @@ def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> dict[str
             if proc.agent == s.provider
         )
         s.live = True if named or held or placed else None
-    return unasked
+    return unknown
 
 
 def _names(proc: AgentProcess, s: Session) -> bool:
@@ -428,6 +465,8 @@ def _process_places(pids: list[int]) -> dict[int, tuple[str, float]]:
     """{pid: (real path of its working directory, start time)} for *pids*,
     leaving out any that cannot be read. Two subprocesses, run only when an
     agent placed by its folder is running at all; none on Windows."""
+    if not pids:
+        return {}
     if sys.platform == "win32":
         return _windows_places(pids)
     started: dict[int, float] = {}
@@ -498,7 +537,7 @@ def _process_folders(pids: list[int]) -> dict[int, str]:
         return found
     try:
         result = subprocess.run(
-            ["lsof", "-a", "-d", "cwd", "-Fpn", "-p", ",".join(str(p) for p in pids)],
+            [_LSOF, "-a", "-d", "cwd", "-Fpn", "-p", ",".join(str(p) for p in pids)],
             capture_output=True,
             encoding="utf-8",
             errors="replace",
