@@ -3020,8 +3020,9 @@ def _truncation_warning(args, dropped) -> str:
     "covered everything", and under the default recency sort it is exactly
     the old sessions — the likely target — that vanish first.
 
-    Shared by `search`, whose *dropped* are match results, and `list`, whose
-    *dropped* are bare Sessions; hence the `.session` unwrap-if-present."""
+    Shared by `search`, whose *dropped* are match results, and `list` and
+    `stats`, whose *dropped* are bare Sessions; hence the `.session`
+    unwrap-if-present."""
     times = sorted(
         t for r in dropped if (t := _session_time(getattr(r, "session", r))) is not None
     )
@@ -3039,7 +3040,9 @@ def _truncation_warning(args, dropped) -> str:
         "oldest": f"the newest {what} were dropped first",
         "matches": "the lowest match counts were dropped first",
         "first-said": "the sessions that said it latest were dropped first",
-    }[args.sort]
+        # stats, which has no order to choose.
+        None: "every number here counts only the sessions kept",
+    }[getattr(args, "sort", None)]
     return f"--limit {args.limit} dropped {len(dropped)} {noun}(s){span}; {hint}"
 
 
@@ -4355,7 +4358,14 @@ def cmd_stats(args) -> int:
     if args.top < 0:
         raise CliError("--top must be >= 0", code="invalid_filter")
     warnings: list[str] = []
-    sessions = apply_filters(_discover(args), args, warnings=warnings)
+    sessions = apply_filters(
+        _discover(args), args, apply_limit=False, warnings=warnings
+    )
+    if args.limit is not None:
+        dropped = sessions[max(args.limit, 0) :]
+        sessions = _limited(sessions, args.limit)
+        if dropped:
+            warnings.append(_truncation_warning(args, dropped))
 
     # Activity buckets over local calendar days so "today" means the user's
     # today, not UTC's. Sessions outside the window still count everywhere else.

@@ -4819,6 +4819,18 @@ class TestStats:
         assert data["providers"][0]["updated_at"] is not None
         assert data["oldest"] < data["newest"]
 
+    def test_a_total_that_limit_cut_short_says_so(self, stats_cli):
+        _, out, _ = stats_cli("stats", "--limit", "3", "--format", "json")
+        data = json.loads(out)
+        assert data["total"] == 3
+        (warning,) = data["warnings"]
+        assert warning.startswith("--limit 3 dropped 1 session(s) (last activity ")
+        assert warning.endswith("every number here counts only the sessions kept")
+        _, out, _ = stats_cli("stats", "--limit", "4", "--format", "json")
+        assert "warnings" not in json.loads(out)
+        code, _, err = stats_cli("stats", "--limit", "-1")
+        assert code == 1 and "--limit must be >= 0" in err
+
     def test_last_activity_is_named_updated_at_everywhere(self, stats_cli):
         """stats provider rows once called this last_activity while list
         session rows called it updated_at. Reading one name off the other's
