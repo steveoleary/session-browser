@@ -42,6 +42,16 @@ def plain(path: str) -> str:
     return path.replace("/", "\\") if path.startswith("//") else path
 
 
+def verbatim(path: str) -> str:
+    """The absolute *path* as Windows opens it at any length. As :func:`plain`
+    leaves it, Windows stops at 260 characters unless the machine has long paths
+    switched on, while Node and Bun write past that either way."""
+    if flavour.sep == "/" or path.startswith(_VERBATIM):
+        return path
+    path = flavour.normpath(path)
+    return _VERBATIM + ("UNC" + path[1:] if path.startswith("\\\\") else path)
+
+
 def fold(path: str) -> str:
     """*path* as something to compare: equal for one directory's spellings."""
     if flavour.sep == "/":

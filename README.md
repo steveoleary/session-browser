@@ -109,7 +109,11 @@ and a half-finished edit cannot break it for them. `scripts/dev` runs the checko
 It runs natively, in Windows Terminal or any other console, and reads the
 histories in your Windows home folder. Agents you run inside WSL keep theirs
 there, so install it in WSL as well to see those. The resume command it copies
-is written for PowerShell.
+is written for PowerShell, or for Git Bash when you start it there. A transcript
+whose path is over 260 characters, which takes a very deep project folder, is
+skipped, with a line that says so, unless Windows'
+[long paths](https://learn.microsoft.com/windows/win32/fileio/maximum-file-path-limitation)
+are switched on.
 
 ### With ripgrep, faster
 

@@ -72,6 +72,7 @@ from .discovery import (
     claude_root_session,
     opencode_execute,
 )
+from .paths import verbatim
 
 
 class DeleteRefused(Exception):
@@ -149,11 +150,14 @@ def delete_session(plan: DeletePlan) -> str:
         if plan.command:
             return _run_provider_delete(plan)
         for path in plan.paths:
+            # Verbatim, or one subagent below it with a path that is too long
+            # for Windows keeps the session for good.
+            target = Path(verbatim(str(path)))
             try:
-                if path.is_dir() and not path.is_symlink():
-                    shutil.rmtree(path)
+                if target.is_dir() and not target.is_symlink():
+                    shutil.rmtree(target)
                 else:
-                    path.unlink(missing_ok=True)
+                    target.unlink(missing_ok=True)
             except OSError as exc:
                 raise DeleteFailed(f"Could not remove {path}: {exc}") from exc
         return f"Deleted {plan.session.provider} session {plan.session.id}"

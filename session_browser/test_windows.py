@@ -1177,6 +1177,19 @@ class TestPathsOnWindows:
         assert paths.fold(one) == paths.fold(other)
 
     @pytest.mark.parametrize(
+        ("path", "opened"),
+        [
+            (r"C:\Users\test\a", r"\\?\C:\Users\test\a"),
+            ("C:/Users/test/b/../a", r"\\?\C:\Users\test\a"),
+            (r"\\srv\home\a", r"\\?\UNC\srv\home\a"),
+            (r"\\?\C:\Users\test\a", r"\\?\C:\Users\test\a"),
+        ],
+    )
+    def test_a_path_of_any_length_can_be_opened(self, windows_paths, path, opened):
+        assert paths.verbatim(path) == opened
+        assert paths.same(opened, path.replace("/b/..", ""))
+
+    @pytest.mark.parametrize(
         ("spelled", "listed"),
         [
             ("C:/Users/test/Proj", r"C:\Users\test\Proj"),

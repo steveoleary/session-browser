@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from session_browser import compressed, deletion
+from session_browser import compressed, deletion, paths
 from session_browser.deletion import DeleteFailed, DeleteRefused
 from session_browser.discovery import Session, scan_claude
 
@@ -86,6 +86,18 @@ class TestClaudeDelete:
 
         assert plan.paths == (project / "bare.jsonl",)
         assert plan.subagents == 0
+
+    def test_what_lies_too_deep_for_windows_goes_too(self, home):
+        """Windows stops at 260 characters by default and Claude Code does not."""
+        session = _claude_session(home)
+        beside = Path(session.content_path).with_suffix("")
+        deep = beside / "subagents" / ("burrow-" * 20) / ("wombat-" * 20)
+        there = Path(paths.verbatim(str(deep)))
+        there.mkdir(parents=True)
+        (there / "agent-b2.jsonl").write_text("{}\n")
+        deletion.delete_session(deletion.plan_delete(session, []))
+        assert not beside.exists()
+        assert not Path(session.content_path).exists()
 
     def test_a_subagent_is_refused(self, home):
         _claude_session(home)
