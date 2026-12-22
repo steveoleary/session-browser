@@ -324,15 +324,26 @@ class _Splitter:
         self.depth = depth
         # Filled in source order. A command takes its place when its first
         # word is read and is written there when it ends, by which time the
-        # commands nested in its words have come after it.
-        self.out: list[list[ShellCommand]] = []
+        # commands nested in its words have come after it. A script found on
+        # the way (bash -c "...") waits in its place as a splitter, run once
+        # the pass is over: one inside a word that turns out to be a script
+        # itself is emptied out before then. Run where they stood, nested
+        # shells were read twice at every level: 11 s for 266 characters.
+        self.out: list[list[ShellCommand | _Splitter]] = []
         # Heredocs whose bodies start at the next line: the delimiter, whether
         # its tabs are stripped, and whether a shell reads it.
         self.heredocs: list[list] = []
 
     def split(self) -> list[ShellCommand]:
         self._commands("")
-        return [command for slot in self.out for command in slot]
+        commands: list[ShellCommand] = []
+        for slot in self.out:
+            for item in slot:
+                if type(item) is _Splitter:
+                    commands += item.split()
+                else:
+                    commands.append(item)
+        return commands
 
     # -- the command level --------------------------------------------------
 
@@ -500,19 +511,23 @@ class _Splitter:
             slot = self.out[command.slot]
             slot.append(ShellCommand(argv, text, tuple(wrappers)))
             reads = _shell_reads(argv)
-            if reads and self.depth < _MAX_DEPTH:
-                # A double-quoted script's substitutions were read once as
-                # part of the word; the script read here holds them again.
-                first, last = command.nested[at + reads]
-                for i in range(first, last):
-                    self.out[i] = []
-                slot += _Splitter(argv[reads], self.depth).split()
+            if reads:
+                self._script(slot, argv[reads], *command.nested[at + reads])
             elif reads == 0:
                 for heredoc in command.heredocs:
                     heredoc[2] = True
-                if command.here_string is not None and self.depth < _MAX_DEPTH:
-                    slot += _Splitter(command.here_string, self.depth).split()
+                if command.here_string is not None:
+                    self._script(slot, *command.here_string)
         return _Pending()
+
+    def _script(self, slot: list, script: str, first: int, last: int) -> None:
+        """A word that a shell runs. Its substitutions were read once as part
+        of the word, into the slots from *first* to *last*; the script holds
+        them again."""
+        if self.depth < _MAX_DEPTH:
+            for i in range(first, last):
+                self.out[i] = []
+            slot.append(_Splitter(script, self.depth))
 
     def _redirect(self, command: _Pending) -> None:
         s, start = self.s, self.i
@@ -520,7 +535,7 @@ class _Splitter:
         self.i = op.end()
         self._skip(_BLANK)
         kind = op.group()
-        at = self.i
+        at, mark = self.i, len(self.out)
         target = self._word()
         if kind in ("<<", "<<-"):
             if target is not None and at < self.i:
@@ -528,7 +543,7 @@ class _Splitter:
                 self.heredocs.append(heredoc)
                 command.heredocs.append(heredoc)
         elif kind == "<<<":
-            command.here_string = target
+            command.here_string = (target or "", mark, len(self.out))
         if command.start < 0:
             command.start = start
         command.end = self.i
@@ -553,7 +568,7 @@ class _Splitter:
             else:
                 end = n
             if is_script and self.depth < _MAX_DEPTH:
-                self.out.append(_Splitter(s[start:end], self.depth).split())
+                self.out.append([_Splitter(s[start:end], self.depth)])
 
     def _case_header(self) -> int:
         self._skip(_BLANK)
@@ -779,7 +794,7 @@ class _Splitter:
             inner = _BACKTICK_ESCAPE.sub(r"\1", m.group())
             if quoted:
                 inner = inner.replace('\\"', '"')
-            self.out.append(_Splitter(inner, self.depth).split())
+            self.out.append([_Splitter(inner, self.depth)])
         return s[start : self.i]
 
 
@@ -808,7 +823,8 @@ class _Pending:
         self.header = False  # words of a "for", which are not a command
         self.parens = 0
         self.heredocs: list[list] = []
-        self.here_string: str | None = None
+        # The word after <<<, and the slots of the commands read inside it.
+        self.here_string: tuple[str, int, int] | None = None
 
     reset = __init__
 

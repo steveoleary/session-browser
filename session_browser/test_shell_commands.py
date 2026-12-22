@@ -10,6 +10,7 @@ import pytest
 
 from session_browser.shell_commands import (
     ShellCommand,
+    _Splitter,
     call_commands,
     call_scripts,
     split_script,
@@ -108,6 +109,9 @@ class TestSplitting:
             "bash <<EOF\nfrob a\nEOF",
             "bash -s -- x <<'EOF'\nfrob a\nEOF",
             "bash <<< 'frob a'",
+            'bash <<< "$(frob a)"',
+            '<<< "x $(frob a)" bash',
+            r'bash -c "bash <<< \"$(frob a)\""',
         ],
     )
     def test_nested_commands_are_found_once(self, script):
@@ -399,6 +403,7 @@ SHELL_PIECES = [
     "$(", "`", "\\`", '"$(', '"', "'", "${", "${x:-", '"${x:-', "((", "$((", "$(( (",
     "(", "a(", "{ ", "case x in ", "case x in a) ", ";;", "[[ ", "\\", "$'", "x=(",
     "a|b&", "<(", "time ", "sudo ", "env ", "xargs xargs ", "bash -c '", 'bash -c "',
+    'bash -c "$(', 'bash <<< "$(',
     '-c \\"', "for ", "if ", "f() ", "# ", "$", "!(", "1>", "&>", "${`", '"`', "&",
     "<<<", "a=", ")", "}", "]]", ";", "esac", "done", "frob", " in ", "|", " ", "\n",
     "\\\n", "\t", "\u00a0", "\x00", "EOF", "<<EOF\n", "bash <<EOF\n",
@@ -429,6 +434,18 @@ class TestHostileInput:
                 command.after(["git", "log"])
             script = "".join(rnd.choices(JS_PIECES, k=rnd.randint(1, 40)))
             assert all(type(s) is str for s in codex("exec_command;" + script))
+
+    @pytest.mark.parametrize("opened", ['bash -c "$(', 'bash <<< "$('])
+    def test_nested_shells_are_read_once_a_level(self, opened, monkeypatch):
+        # Each level is a word of the one around it and a script of its own.
+        # Read as both, the work doubled at every level: 4,096 passes for 12.
+        passes = []
+        split = _Splitter.split
+        monkeypatch.setattr(
+            _Splitter, "split", lambda self: passes.append(self) or split(self)
+        )
+        assert lines(opened * 12 + "frob a" + ')"' * 12).count("frob a") == 1
+        assert len(passes) == 13
 
     @pytest.mark.parametrize("read", [split_script, codex])
     def test_the_work_is_linear(self, read):
