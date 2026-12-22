@@ -1555,8 +1555,8 @@ def apply_filters(
             )
     if bounds is None:
         bounds = _resolve_bounds(sessions, args, warnings)
-    if bounds.leave_out:
-        out = [s for s in out if all(s is not x for x in bounds.leave_out)]
+    for anchor in bounds.leave_out:
+        out = [s for s in out if s is not anchor]
     if bounds.lower is not None or bounds.upper is not None:
         kept = []
         missing_time = 0
