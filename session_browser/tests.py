@@ -7846,7 +7846,9 @@ class TestUnorderedGlobalSearch:
         )
         async with app.run_test(size=(160, 40)) as pilot:
             await _install_fake_sessions(app, pilot, [titled, other])
-            app.query_one("#global-search").value = "acme yolo"
+            # Straight to the filter: text in the box as well would schedule
+            # it again 150 ms on, which cancels a search still running then,
+            # and waiting on a cancelled worker raises.
             app._apply_filter("acme yolo")
             # No worker has run: the row is there on the keystroke.
             assert [s.id for s in app._filtered] == ["titled"]
