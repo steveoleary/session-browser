@@ -533,6 +533,9 @@ class TestOutput:
         # No flag of this command still claims to go by last activity.
         assert "lower bound on last activity" not in flat
         assert "keep sessions whose last activity" not in flat
+        # Nor promises the warning --limit gives elsewhere.
+        assert "says how many of how many were kept" in flat
+        assert "date range" not in flat
 
 
 @pytest.mark.parametrize("cache", ["0", "1"])

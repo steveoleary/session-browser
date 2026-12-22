@@ -1079,9 +1079,10 @@ def _ending_states(value: str) -> frozenset[str]:
     return frozenset(states)
 
 
-# What the window flags mean to `messages`, which bounds the time of each
-# message where every other command bounds a session's last activity.
-_MESSAGE_WINDOW_HELP = {
+# What the window flags and --limit mean to `messages`, which bounds the time
+# of each message where every other command bounds a session's last activity,
+# and counts messages.
+_MESSAGE_FILTER_HELP = {
     "since": "only messages written at or after this: ISO 8601, today, "
     "yesterday, or relative like -30m/-2h/-1d/-1w; a date-only value means from "
     "the start of that day (today and yesterday: local midnight)",
@@ -1100,11 +1101,14 @@ _MESSAGE_WINDOW_HELP = {
     "around": "only messages written within --window of this session's last "
     "activity, on either side, its own left out (same id forms as `get`); not "
     "combinable with --since/--until or --after/--before",
+    "limit": "maximum number of messages, the first N in --sort order; omit it "
+    "and every one is returned, unbounded. When it does truncate, a warning "
+    "says how many of how many were kept",
 }
 
 
 def _add_filter_args(p: argparse.ArgumentParser, *, by_message: bool = False) -> None:
-    window = _MESSAGE_WINDOW_HELP if by_message else {}
+    own = _MESSAGE_FILTER_HELP if by_message else {}
     # Validated rather than filtered with. An unknown value used to filter
     # every session out and exit 0, so `--provider claude-code` -- the
     # product's actual name, and a natural guess -- reported that there were
@@ -1158,7 +1162,7 @@ def _add_filter_args(p: argparse.ArgumentParser, *, by_message: bool = False) ->
     p.add_argument(
         "--since",
         action=_Once,
-        help=window.get("since")
+        help=own.get("since")
         or "lower bound on last activity (newest message, not "
         "file mtime): ISO 8601, today, yesterday, or relative like "
         "-30m/-2h/-1d/-1w; a date-only value means from the "
@@ -1168,7 +1172,7 @@ def _add_filter_args(p: argparse.ArgumentParser, *, by_message: bool = False) ->
     p.add_argument(
         "--until",
         action=_Once,
-        help=window.get("until")
+        help=own.get("until")
         or "upper bound on last activity (newest message, not "
         "file mtime): ISO 8601, today, yesterday, or relative like "
         "-30m/-2h/-1d/-1w; a date-only value includes that "
@@ -1178,7 +1182,7 @@ def _add_filter_args(p: argparse.ArgumentParser, *, by_message: bool = False) ->
         "--after",
         action=_Once,
         metavar="SESSION[:ENTRY]",
-        help=window.get("after")
+        help=own.get("after")
         or "keep sessions whose last activity is at or after this "
         "session's, itself left out: whatever came later, on the same day "
         "too, which a date typed into --since can miss. Same id forms as "
@@ -1193,7 +1197,7 @@ def _add_filter_args(p: argparse.ArgumentParser, *, by_message: bool = False) ->
         "--before",
         action=_Once,
         metavar="SESSION[:ENTRY]",
-        help=window.get("before")
+        help=own.get("before")
         or "keep sessions whose last activity is no later than this "
         "session's, or than the moment its ENTRY was written; itself left out "
         "either way. With --after, the span between the two",
@@ -1202,7 +1206,7 @@ def _add_filter_args(p: argparse.ArgumentParser, *, by_message: bool = False) ->
         "--around",
         action=_Once,
         metavar="SESSION",
-        help=window.get("around")
+        help=own.get("around")
         or "temporal anchor: keep sessions whose last activity "
         "falls within --window of this session's (same id "
         "forms as `get`: provider:id, raw id, or a unique "
@@ -1267,7 +1271,8 @@ def _add_filter_args(p: argparse.ArgumentParser, *, by_message: bool = False) ->
         "--limit",
         action=_Once,
         type=int,
-        help="maximum number of results; omit it and every match is "
+        help=own.get("limit")
+        or "maximum number of results; omit it and every match is "
         "returned, unbounded. When it does truncate, a warning reports how "
         "many were dropped and their date range; for calls, which limits the "
         "calls, commands or words it prints, only how many",
