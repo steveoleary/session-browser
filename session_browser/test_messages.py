@@ -295,8 +295,10 @@ class TestCopies:
 
     def test_a_person_said_it_before_a_subagent_did(self, cli):
         said = [("user", "05T10:00", "review the wombat")]
-        cli.add("reviewer", said, provider="codex", subagent_kind="review")
-        cli.add("root", [("user", "05T10:01", "hi"), *said], start=_day("05T09:00"))
+        cli.add("reviewer", said, subagent_kind="review")
+        assert self.places(cli()) == ["reviewer review the wombat"]
+        # Started together, and the reviewer's comes first by every other rule.
+        cli.add("root", [("user", "05T10:01", "hi"), *said], start=_day("05T10:00"))
         assert self.places(cli()) == ["root hi", "root review the wombat"]
         cli.add("a", [("user", "05T10:02", "go")], subagent_kind="builder")
         cli.add("b", [("user", "05T10:02", "go")], subagent_kind="builder")
