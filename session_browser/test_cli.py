@@ -1162,6 +1162,27 @@ class TestAfterBefore:
         code, _, err = cli("list", "--before", value)
         assert f"use --until {value}" in json.loads(err)["error"]["message"]
 
+    @pytest.mark.parametrize("flag", ["--after", "--before"])
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ("list",),
+            ("search", "wombat"),
+            ("stats",),
+            ("calls", "wombat"),
+            ("list", "--provider", "claude"),
+            ("list", "--around", "codex:bbb"),
+        ],
+    )
+    def test_an_empty_id_is_refused(self, cli, argv, flag):
+        """A script's unset variable. Taken as no bound, every session there
+        is was listed as having come after it."""
+        for value in ("", "  "):
+            code, out, err = cli(*argv, flag, value)
+            assert (code, out) == (1, "")
+            # stats answers in text unless asked otherwise.
+            assert f"{flag} needs a session id" in err
+
     def test_given_twice_is_refused(self, cli):
         with pytest.raises(SystemExit):
             cli("list", "--after", "claude:aaa", "--after", "codex:bbb")

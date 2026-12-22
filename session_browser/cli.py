@@ -1189,6 +1189,14 @@ def _resolve_bounds(
     around = getattr(args, "around", None)
     after = getattr(args, "after", None)
     before = getattr(args, "before", None)
+    for flag, ident in (("--after", after), ("--before", before)):
+        # What --after "$ID" becomes when the lookup before it found nothing.
+        # Read as no flag at all, the whole history answers as what came after.
+        if ident is not None and not ident.strip():
+            raise CliError(
+                f"{flag} needs a session id; it was given an empty value",
+                code="invalid_filter",
+            )
     if around:
         for clash, given in (
             ("--since/--until", args.since or args.until),
