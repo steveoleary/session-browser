@@ -755,6 +755,19 @@ class TestLiveOnWindows:
         self._add(world, 16, "pi.exe", "pi", denied=True)
         assert deletion._pi_running_in(str(world.folder))
 
+    def test_a_pi_transcript_is_not_deleted_when_windows_will_not_say(self, world):
+        # No command lines: what this node runs may be a pi, and in here.
+        self._add(world, 8, "node.exe", r"node C:\bin\pi", world.folder)
+        world.no_command_lines = True
+        with pytest.raises(deletion.DeleteRefused, match="cannot tell"):
+            deletion._pi_running_in(str(world.folder))
+        # With nothing running that could be one, there is nothing to ask.
+        world.processes.clear()
+        assert not deletion._pi_running_in(str(world.folder))
+        world.walk_ends_with = 8  # the process table itself cannot be read
+        with pytest.raises(deletion.DeleteRefused, match="cannot tell"):
+            deletion._pi_running_in(str(world.folder))
+
 
 def test_live_marks_nothing_when_windows_cannot_be_asked(monkeypatch):
     monkeypatch.setattr(live.sys, "platform", "win32")

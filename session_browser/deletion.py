@@ -418,10 +418,18 @@ def _pi_running_in(cwd: str) -> bool:
     Pi leaves no marker naming the session it has open, so this is the
     closest honest answer: any pi working in the session's directory might
     be that session. A machine without ps or lsof answers no, as the Claude
-    check does when there is no marker to read.
+    check does when there is no marker to read. Windows has neither to be
+    without: not being told there is a call that failed, and the delete is
+    refused.
     """
     if sys.platform == "win32":
-        running = [p.pid for p in live.agent_processes() or () if p.agent == "pi"]
+        procs = live.agent_processes()
+        if procs is None:
+            raise DeleteRefused(
+                "Windows did not say what is running, so this cannot tell "
+                "whether pi has the session open"
+            )
+        running = [p.pid for p in procs if p.agent == "pi"]
         places = live._process_places(running)
         want = live._realpath(cwd)
         # One whose directory Windows will not give may be in this one, and
