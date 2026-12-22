@@ -16,7 +16,7 @@ import shlex
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
@@ -1108,17 +1108,42 @@ def _parse_window(value: str | None) -> timedelta:
     return delta
 
 
-def _resolve_anchor(sessions: list[Session], args) -> tuple[Session, datetime] | None:
-    """Resolve --around into (anchor session, anchor time), or None when the
-    flag wasn't given. The anchor is looked up in the *unfiltered* session
-    list, so it resolves even when other filters would drop it (the caller's
-    own live session is the expected anchor: "what else was I doing around
-    this?")."""
-    ident = getattr(args, "around", None)
-    if not ident:
+@dataclass(frozen=True)
+class _Bounds:
+    """The window the date and anchor flags ask for, resolved to instants.
+
+    ``holds`` answers for one time whatever that time belongs to: a session's
+    last activity here, a single entry's just as well."""
+
+    lower: datetime | None = None
+    upper: datetime | None = None
+    upper_exclusive: bool = False
+    # Sessions a flag names as its anchor and which are not their own answer.
+    leave_out: tuple[Session, ...] = ()
+    # --around's anchor time, which its order and its offsets measure from.
+    around: datetime | None = None
+
+    def holds(self, ts: datetime) -> bool:
+        if self.lower is not None and ts < self.lower:
+            return False
+        if self.upper is None:
+            return True
+        return ts < self.upper if self.upper_exclusive else ts <= self.upper
+
+
+def _resolve_bounds(sessions: list[Session], args) -> _Bounds:
+    """Turn --since/--until or --around into one window.
+
+    An anchor is looked up in the *unfiltered* session list, so it resolves
+    even when other filters would drop it (the caller's own live session is
+    the expected anchor: "what else was I doing around this?")."""
+    around = getattr(args, "around", None)
+    if not around:
         if getattr(args, "window", None):
             raise CliError("--window requires --around", code="invalid_filter")
-        return None
+        lower = _parse_date(args.since, "--since") if args.since else None
+        upper, exclusive = _until_bound(args.until) if args.until else (None, False)
+        return _Bounds(lower, upper, exclusive)
     if getattr(args, "since", None) or getattr(args, "until", None):
         raise CliError(
             "--around cannot be combined with --since/--until "
@@ -1126,15 +1151,37 @@ def _resolve_anchor(sessions: list[Session], args) -> tuple[Session, datetime] |
             "--window instead)",
             code="invalid_filter",
         )
-    anchor = resolve_session(sessions, ident)
+    anchor = resolve_session(sessions, around)
+    ts = _anchor_time(anchor, "--around")
+    half = _parse_window(getattr(args, "window", None))
+    return _Bounds(ts - half, ts + half, leave_out=(anchor,), around=ts)
+
+
+def _until_bound(value: str) -> tuple[datetime, bool]:
+    """--until as (bound, whether it is exclusive).
+
+    Date-only ("2026-06-10") includes the whole day, so it is everything
+    before the next one starts; relative bounds ("-30m") are precise
+    instants, so they must not get the +1 day bump."""
+    until = _parse_date(value, "--until")
+    named = _named_day(value)
+    if named is not None:
+        # The whole of that day, to the next local midnight.
+        return _local_midnight(named + timedelta(days=1)), True
+    if "T" not in value and _relative_delta(value) is None:
+        return until + timedelta(days=1), True
+    return until, False
+
+
+def _anchor_time(anchor: Session, flag: str) -> datetime:
     ts = _session_time(anchor)
     if ts is None:
         raise CliError(
             f"session {canonical_id(anchor)} has no parseable "
-            f"timestamp to anchor --around on",
+            f"timestamp to anchor {flag} on",
             code="invalid_filter",
         )
-    return anchor, ts
+    return ts
 
 
 # Agents export their own session id into the environment of processes they
@@ -1176,13 +1223,15 @@ def apply_filters(
     sessions: list[Session],
     args,
     *,
+    bounds: _Bounds | None = None,
     apply_limit: bool = True,
     warnings: list[str] | None = None,
 ) -> list[Session]:
     """Metadata filters + recency sort. `search` defers the limit until after
-    matching so --limit bounds results, not the candidate set. When *warnings*
-    is provided, advisory notes (e.g. sessions --here dropped for missing cwd)
-    are appended to it."""
+    matching so --limit bounds results, not the candidate set. *bounds* is
+    for a caller that has resolved them already, to use them itself. When
+    *warnings* is provided, advisory notes (e.g. sessions --here dropped for
+    missing cwd) are appended to it."""
     out = sessions
     ignored = False
     if not getattr(args, "no_ignore", False):
@@ -1259,42 +1308,19 @@ def apply_filters(
                 values=[s.cwd for s in candidates if s.cwd],
                 path_components=True,
             )
-    around = _resolve_anchor(sessions, args)
-    since = until = until_excl = None
-    if around is not None:
-        anchor, anchor_ts = around
-        half = _parse_window(getattr(args, "window", None))
-        since, until = anchor_ts - half, anchor_ts + half
-        out = [s for s in out if s is not anchor]
-    else:
-        if args.since:
-            since = _parse_date(args.since, "--since")
-        if args.until:
-            until = _parse_date(args.until, "--until")
-            # date-only (e.g. "2026-06-10") includes the whole day; relative
-            # bounds ("-30m") are precise instants, so they must not get the
-            # +1 day bump.
-            named = _named_day(args.until)
-            if named is not None:
-                # The whole of that day, to the next local midnight.
-                until_excl = _local_midnight(named + timedelta(days=1))
-            elif "T" not in args.until and _relative_delta(args.until) is None:
-                until_excl = until + timedelta(days=1)
-    if since or until:
+    if bounds is None:
+        bounds = _resolve_bounds(sessions, args)
+    if bounds.leave_out:
+        out = [s for s in out if all(s is not x for x in bounds.leave_out)]
+    if bounds.lower is not None or bounds.upper is not None:
         kept = []
         missing_time = 0
         for s in out:
             ts = _session_time(s)
             if ts is None:
-                missing_time += 1
-                continue  # date filters need a parseable time
-            if since and ts < since:
-                continue
-            if until_excl is not None and ts >= until_excl:
-                continue
-            if until_excl is None and until is not None and ts > until:
-                continue
-            kept.append(s)
+                missing_time += 1  # date filters need a parseable time
+            elif bounds.holds(ts):
+                kept.append(s)
         out = kept
         if missing_time and warnings is not None:
             warnings.append(
@@ -1401,6 +1427,7 @@ def apply_filters(
         hidden = apply_filters(
             sessions,
             argparse.Namespace(**{**vars(args), "no_ignore": True}),
+            bounds=bounds,
             apply_limit=False,
         )
         if hidden:
@@ -1411,10 +1438,10 @@ def apply_filters(
     out = sorted(
         sorted(out, key=lambda s: s.id), key=lambda s: s.sort_key, reverse=True
     )
-    if around is not None:
+    if bounds.around is not None:
         # Nearest-first is the order --around asks about; the stable sort
         # keeps equal distances in recency order.
-        anchor_ts = around[1]
+        anchor_ts = bounds.around
         out.sort(key=lambda s: abs((_session_time(s) or anchor_ts) - anchor_ts))
     if apply_limit and args.limit is not None:
         out = _limited(out, args.limit)
@@ -1676,11 +1703,14 @@ def cmd_list(args) -> int:
         )
     warnings: list[str] = []
     discovered = _discover(args)
-    around = _resolve_anchor(discovered, args)
+    bounds = _resolve_bounds(discovered, args)
+    around = bounds.around
     # Defer the limit so the drop can be counted and reported. It is still
     # applied before the entry counts below, which are the only I/O here —
     # a listing reads exactly as many transcripts as it prints.
-    sessions = apply_filters(discovered, args, apply_limit=False, warnings=warnings)
+    sessions = apply_filters(
+        discovered, args, bounds=bounds, apply_limit=False, warnings=warnings
+    )
     if around is None and args.sort == "oldest":
         # apply_filters returns recency-descending; --around's nearest-first
         # order answers a different question, so leave it alone.
@@ -1736,9 +1766,7 @@ def cmd_list(args) -> int:
                 item["preview"] = previews[canonical_id(s)]
             if around is not None:
                 ts = _session_time(s)
-                item["offset"] = (
-                    _signed_offset(ts, around[1]) if ts is not None else None
-                )
+                item["offset"] = _signed_offset(ts, around) if ts is not None else None
             items.append(item)
         payload: dict = {
             "sessions": items,
@@ -1762,7 +1790,7 @@ def cmd_list(args) -> int:
             cols = [canonical_id(s), updated]
             if around is not None:
                 ts = _session_time(s)
-                cols.append(_signed_offset(ts, around[1]) if ts else "-")
+                cols.append(_signed_offset(ts, around) if ts else "-")
             cols += [
                 str(n) if n is not None else "-",
                 duration,
@@ -2490,9 +2518,11 @@ def cmd_search(args) -> int:
     roles = _parse_roles(getattr(args, "role", None))
     warnings: list[str] = []
     discovered = _discover(args)
-    around = _resolve_anchor(discovered, args)
-    anchor_ts = around[1] if around is not None else None
-    candidates = apply_filters(discovered, args, apply_limit=False, warnings=warnings)
+    bounds = _resolve_bounds(discovered, args)
+    anchor_ts = bounds.around
+    candidates = apply_filters(
+        discovered, args, bounds=bounds, apply_limit=False, warnings=warnings
+    )
     keep = args.mode == "full"
     # --limit bounds the work and not only the output when nothing but
     # session metadata decides which matches it keeps: see _settle_deferred.
