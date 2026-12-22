@@ -6,6 +6,7 @@ import json
 import shutil
 import sqlite3
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -2159,14 +2160,139 @@ def make_opencode_v2_db(
     return db_path
 
 
-def _v2_tool(name: str, status: str, **state) -> dict:
+def make_opencode_v1_db(home: Path, messages: list[tuple[dict, list[dict]]]) -> None:
+    """An OpenCode 1.x database holding one session, ses_1, of *messages*:
+    each a message's data and the data of its parts, timed as
+    make_opencode_v2_db times them."""
+    db_path = home / ".local" / "share" / "opencode" / "opencode.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, "
+        "time_created INTEGER, time_updated INTEGER, data TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, "
+        "session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)"
+    )
+    for seq, (data, parts) in enumerate(messages, start=1):
+        mid, at = f"m{seq}", OC_T0 + seq * 1000
+        conn.execute(
+            "INSERT INTO message VALUES (?, 'ses_1', ?, ?, ?)",
+            (mid, at, at, json.dumps(data)),
+        )
+        for n, part in enumerate(parts):
+            conn.execute(
+                "INSERT INTO part VALUES (?, ?, 'ses_1', ?, ?, ?)",
+                (f"{mid}-p{n}", mid, at + n * 10, at + n * 10 + 5, json.dumps(part)),
+            )
+    conn.commit()
+    conn.close()
+
+
+def _v1_tool(name: str, status: str, call_id: str = "", **state) -> dict:
     return {
+        "type": "tool",
+        "tool": name,
+        "callID": call_id or f"call_{name}",
+        "state": {"status": status, **state},
+    }
+
+
+def _v2_tool(name: str, status: str, time: dict | None = None, **state) -> dict:
+    piece = {
         "type": "tool",
         "id": f"call_{name}",
         "name": name,
         "executed": False,
         "state": {"status": status, **state},
     }
+    if time is not None:
+        piece["time"] = time
+    return piece
+
+
+# The three ways a database has kept a conversation. Whatever a test writes
+# through _opencode_in must read the same from each.
+OPENCODE_SHAPES = ("v1", "v2 inline", "v2 parts")
+
+
+def _opencode_in(shape: str, home: Path, prompt: str, reply: list[dict]) -> Session:
+    """ses_1 stored as *shape*: *prompt*, then one reply made of *reply*'s
+    pieces, spelled as v2 spells them."""
+    if shape == "v1":
+        parts = []
+        for piece in reply:
+            if piece["type"] == "tool":
+                state = dict(piece["state"])
+                blocks = state.pop("content", None)
+                if blocks is not None:
+                    state["output"] = "".join(b["text"] for b in blocks)
+                if "error" in state:
+                    state["error"] = state["error"]["message"]
+                if "time" in piece:
+                    ran = piece["time"]
+                    state["time"] = {"start": ran["created"]}
+                    if "completed" in ran:
+                        state["time"]["end"] = ran["completed"]
+                piece = _v1_tool(piece["name"], call_id=piece["id"], **state)
+            parts.append(piece)
+        make_opencode_v1_db(
+            home,
+            [
+                ({"role": "user"}, [{"type": "text", "text": prompt}]),
+                ({"role": "assistant"}, parts),
+            ],
+        )
+    elif shape == "v2 inline":
+        messages = [("user", {"text": prompt}), ("assistant", {"content": reply})]
+        make_opencode_v2_db(home, {"ses_1": {"messages": messages}})
+    else:
+        messages = [("user", {"text": prompt}), ("assistant", {"content": []}, reply)]
+        make_opencode_v2_db(home, {"ses_1": {"messages": messages}}, part_table=True)
+    return Session(id="ses_1", provider="opencode")
+
+
+def _oc_iso(ms: int) -> str:
+    """*ms* after OC_T0 as an OpenCode entry spells it."""
+    return datetime.fromtimestamp((OC_T0 + ms) / 1000, tz=UTC).isoformat()
+
+
+@pytest.mark.parametrize("shape", OPENCODE_SHAPES)
+def test_opencode_entries_carry_their_times(tmp_path, shape):
+    session = _opencode_in(
+        shape,
+        tmp_path,
+        "count the wombats",
+        [
+            {"type": "text", "text": "looking"},
+            _v2_tool(
+                "read",
+                "completed",
+                time={"created": OC_T0 + 2300, "completed": OC_T0 + 2900},
+                input={"path": "pen.txt"},
+                content=[{"type": "text", "text": "three"}],
+            ),
+            # Recorded with no time of its own: its row's, or its message's.
+            _v2_tool("glob", "pending", input={"pattern": "*"}),
+        ],
+    )
+    with (
+        patch("session_browser.transcript.Path.home", return_value=tmp_path),
+        patch("session_browser.discovery.Path.home", return_value=tmp_path),
+    ):
+        t = load_transcript(session)
+    # Pieces with no row of their own share the time of their message.
+    row = 0 if shape == "v2 inline" else 10
+    assert [(e.text.split("(")[0], e.timestamp) for e in t.entries] == [
+        ("count the wombats", _oc_iso(1000)),
+        ("looking", _oc_iso(2000)),
+        ("read", _oc_iso(2300)),
+        ("glob", _oc_iso(2000 + row * 2)),
+    ]
+    text = render_text(t, timestamps=True)
+    assert text.startswith("2026-")
+    assert "Z Assistant: looking" in text
 
 
 # A v2 session shaped like the real 2.x records it was taken from: a user
@@ -2239,7 +2365,15 @@ def _v2_rows(messages) -> list[tuple]:
     """(type, data) messages as _OPENCODE_ROWS_SQL reads them from a v2
     database with no part rows; data that is a string is taken as it is."""
     return [
-        ("ses_1", f"m{n}", d if isinstance(d, str) else json.dumps(d), None, mtype)
+        (
+            "ses_1",
+            f"m{n}",
+            d if isinstance(d, str) else json.dumps(d),
+            OC_T0 + n * 1000,
+            None,
+            None,
+            mtype,
+        )
         for n, (mtype, d) in enumerate(messages)
     ]
 
@@ -2431,6 +2565,7 @@ class TestOpencodeV2:
             "subtype": "task_notification",
             "child_id": "ses_child",
         }
+        assert out[2].timestamp == _oc_iso(2000)
 
     @pytest.mark.parametrize(
         ("query", "expected"),

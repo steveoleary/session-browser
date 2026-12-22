@@ -45,6 +45,7 @@ from session_browser.discovery import (
     _claude_command_output,
     _claude_summary,
     _codex_injected,
+    _epoch_ms_to_iso,
     _opencode_db_path,
     claude_recap_text,
     codex_rollout_ids,
@@ -3194,9 +3195,10 @@ def _parse_entries(session: Session, warnings: list[str]) -> Iterator[Transcript
 
 
 # One row per piece of a message, in reading order, for one session or many:
-# (session_id, message id, message JSON, piece JSON, ...). One text per schema
-# serves both, so the single-session parse and the bulk search cannot come to
-# read different rows. See opencode_execute for the three forms.
+# (session_id, message id, message JSON, message time, piece JSON, piece time),
+# the times in epoch ms. One text per schema serves both, so the
+# single-session parse and the bulk search cannot come to read different rows.
+# See opencode_execute for the three forms.
 #
 # v2 orders by seq, the order OpenCode itself replays messages in (unique per
 # session), and adds the row's type, which v1 keeps in the JSON as a role.
@@ -3205,14 +3207,16 @@ def _parse_entries(session: Session, warnings: list[str]) -> Iterator[Transcript
 # left out of the prefilter below for the same reason, and both have to agree.
 _OPENCODE_ROWS_SQL = (
     (
-        "SELECT m.session_id, m.id, m.data, p.data "
+        "SELECT m.session_id, m.id, m.data, m.time_created, "
+        "       p.data, p.time_created "
         "FROM message m "
         "LEFT JOIN part p ON p.message_id = m.id "
         "WHERE m.session_id {sessions} "
         "ORDER BY m.session_id, m.time_created, m.id, p.time_created, p.id"
     ),
     (
-        "SELECT m.session_id, m.id, m.data, p.data, m.type "
+        "SELECT m.session_id, m.id, m.data, m.time_created, "
+        "       p.data, p.time_created, m.type "
         "FROM session_message m "
         "LEFT JOIN session_part p "
         "  ON p.message_id = m.id AND p.type <> 'reasoning' "
@@ -3220,7 +3224,7 @@ _OPENCODE_ROWS_SQL = (
         "ORDER BY m.session_id, m.seq, p.ordinal"
     ),
     (
-        "SELECT session_id, id, data, NULL, type "
+        "SELECT session_id, id, data, time_created, NULL, NULL, type "
         "FROM session_message "
         "WHERE session_id {sessions} "
         "ORDER BY session_id, seq"
@@ -3286,7 +3290,7 @@ def _opencode_entries_from_rows(
     """Yield entries from the v1 rows of one session (_OPENCODE_ROWS_SQL),
     already ordered by message then part time/id."""
     seen_msg, role = None, ""
-    for _sid, msg_id, msg_data, part_data in rows:
+    for _sid, msg_id, msg_data, msg_ms, part_data, part_ms in rows:
         if msg_id != seen_msg:
             seen_msg = msg_id
             try:
@@ -3297,13 +3301,27 @@ def _opencode_entries_from_rows(
                 role = "system"
         if not part_data:
             continue
-        entry = _opencode_part_entry(part_data, role)
+        entry = _opencode_part_entry(part_data, role, part_ms or msg_ms)
         if entry is not None:
             yield entry
 
 
-def _opencode_part_entry(raw: str, msg_role: str) -> TranscriptEntry | None:
-    """Convert a single opencode part row into a TranscriptEntry, or None."""
+def _opencode_time(*stamps) -> str:
+    """The first of *stamps*, epoch milliseconds, that is a time, spelled as
+    discovery spells an OpenCode session's own; "" when none is."""
+    for ms in stamps:
+        if type(ms) is int and ms:
+            return _epoch_ms_to_iso(ms)
+    return ""
+
+
+def _opencode_part_entry(
+    raw: str, msg_role: str, written: int | None = None
+) -> TranscriptEntry | None:
+    """Convert a single opencode part row into a TranscriptEntry, or None.
+
+    *written* is when the row was, in epoch ms: a text part's time. A tool
+    part says for itself when it started, in ``state.time``."""
     try:
         data = json.loads(raw)
     except (json.JSONDecodeError, TypeError):
@@ -3313,7 +3331,9 @@ def _opencode_part_entry(raw: str, msg_role: str) -> TranscriptEntry | None:
     ptype = data.get("type", "")
     if ptype == "text":
         text = data.get("text", "")
-        return TranscriptEntry(msg_role, text) if text else None
+        if not text:
+            return None
+        return TranscriptEntry(msg_role, text, _opencode_time(written))
     if ptype == "tool":
         name = data.get("tool", "") or "?"
         state = data.get("state", {}) or {}
@@ -3331,7 +3351,9 @@ def _opencode_part_entry(raw: str, msg_role: str) -> TranscriptEntry | None:
         metadata: dict = {"tool": name}
         if status == "error":
             metadata["is_error"] = True
-        return TranscriptEntry("tool", text, metadata=metadata)
+        ran = state.get("time")
+        started = ran.get("start") if isinstance(ran, dict) else None
+        return TranscriptEntry("tool", text, _opencode_time(started, written), metadata)
     # step-start / step-finish / reasoning / snapshots: internal, skipped.
     return None
 
@@ -3360,27 +3382,28 @@ def _opencode_v2_entries_from_rows(
         # A row per piece, each repeating its message, whose JSON is decoded
         # once here whatever the number of pieces.
         pieces = list(group)
-        _sid, _mid, data, first_piece, mtype = pieces[0]
+        _sid, _mid, data, msg_ms, first_piece, _, mtype = pieces[0]
         if mtype not in ("user", "assistant", "synthetic"):
             continue
         msg = _opencode_json(data) or {}
         if mtype == "assistant":
-            content = (
-                msg.get("content")
-                if first_piece is None
-                else [_opencode_json(row[3]) for row in pieces]
-            )
-            for piece in content if isinstance(content, list) else ():
+            if first_piece is not None:
+                content = [(_opencode_json(row[4]), row[5]) for row in pieces]
+            else:
+                content = msg.get("content")
+                content = content if isinstance(content, list) else ()
+                content = [(piece, msg_ms) for piece in content]
+            for piece, written in content:
                 if isinstance(piece, dict):
-                    entry = _opencode_v2_piece_entry(piece)
+                    entry = _opencode_v2_piece_entry(piece, written)
                     if entry is not None:
                         yield entry
         elif mtype == "user":
             text = msg.get("text")
             if isinstance(text, str) and text:
-                yield TranscriptEntry("user", text)
+                yield TranscriptEntry("user", text, _opencode_time(msg_ms))
         else:
-            entry = _opencode_v2_synthetic_entry(msg)
+            entry = _opencode_v2_synthetic_entry(msg, _opencode_time(msg_ms))
             if entry is not None:
                 yield entry
 
@@ -3397,7 +3420,7 @@ def _opencode_json(raw) -> dict | None:
 _OPENCODE_SUBAGENT_RESULT = {"kind": "injected", "subtype": "task_notification"}
 
 
-def _opencode_v2_synthetic_entry(msg: dict) -> TranscriptEntry | None:
+def _opencode_v2_synthetic_entry(msg: dict, ts: str) -> TranscriptEntry | None:
     """A background subagent's result, as the parent received it.
 
     OpenCode 2.3's subagent tool returns at once ("working in the background")
@@ -3423,10 +3446,12 @@ def _opencode_v2_synthetic_entry(msg: dict) -> TranscriptEntry | None:
     child = meta.get("childID")
     if isinstance(child, str) and child:
         entry_meta["child_id"] = child
-    return TranscriptEntry("system", text, "", entry_meta)
+    return TranscriptEntry("system", text, ts, entry_meta)
 
 
-def _opencode_v2_piece_entry(piece: dict) -> TranscriptEntry | None:
+def _opencode_v2_piece_entry(
+    piece: dict, written: int | None = None
+) -> TranscriptEntry | None:
     """One piece of a v2 assistant message, rendered as v1 renders its part.
 
     The tool shape moved: ``name`` for v1's ``tool``, output as a list of
@@ -3434,15 +3459,16 @@ def _opencode_v2_piece_entry(piece: dict) -> TranscriptEntry | None:
     and a failure as ``state.error.message``. The rendered text and metadata
     are kept identical to v1's, so a session reads the same whichever schema
     it was stored under.
+
+    *written* is when the piece's row was, in epoch ms, or its message when it
+    has no row. Text carries no time of its own; a tool does, in ``time``.
     """
     ptype = piece.get("type")
     if ptype == "text":
         text = piece.get("text")
-        return (
-            TranscriptEntry("assistant", text)
-            if isinstance(text, str) and text
-            else None
-        )
+        if not isinstance(text, str) or not text:
+            return None
+        return TranscriptEntry("assistant", text, _opencode_time(written))
     if ptype != "tool":
         return None  # reasoning, and anything newer: internal, skipped
     name = piece.get("name", "") or "?"
@@ -3472,7 +3498,9 @@ def _opencode_v2_piece_entry(piece: dict) -> TranscriptEntry | None:
     metadata: dict = {"tool": name}
     if status == "error":
         metadata["is_error"] = True
-    return TranscriptEntry("tool", text, metadata=metadata)
+    ran = piece.get("time")
+    started = ran.get("created") if isinstance(ran, dict) else None
+    return TranscriptEntry("tool", text, _opencode_time(started, written), metadata)
 
 
 # ---------------------------------------------------------------------------
