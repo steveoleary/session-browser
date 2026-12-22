@@ -23,9 +23,10 @@ their `cwd` field. A filter that matches nothing returns an empty set rather
 than an error, so a typo (`--repo coffe_run`) looks exactly like an answer.
 They also only filter on where a session *started*. A sentinel, `/goal` run or
 handoff started in one project often files issues or edits files in another,
-and `--cwd` on the second hides it. When the user names a source ("one of the
-sentinels raised it"), search that source's sessions too, or search the path itself as
-text alongside your phrase with `--match-all`.
+and `--cwd` on the second hides it. `--touches PATH` keeps every session that
+*worked* there, wherever it started, so use it in place of `--cwd` before you
+say a project has no session about something. When the user names a source ("one
+of the sentinels raised it"), search that source's sessions too.
 
 **2. A hit is as often a quotation as a statement.** A transcript records every
 file the agent read, every diff, every pasted doc — not only what someone said.
@@ -50,11 +51,11 @@ against one, search the phrases people actually use — "I was wrong", "I was
 mistaken", "actually", "correction" — then check that claim and correction
 share a session and that both are `assistant`- or `user`-authored, not `tool`.
 A decision can also be reversed in a *later* session, often the same day. To
-ask "was this reversed, is it still open?", take the deciding entry's
-`timestamp` and pass it to `--since` as ISO 8601, never the next day's date,
-search without `--cwd`, and list the project's open tracker items before you
-say nothing is outstanding. A `--since` set to the day after a 15:00 decision
-skips a 17:10 session that reopened it.
+ask "was this reversed, is it still open?", search from the deciding entry on
+with `--after ID:ENTRY`: the rest of that session, then everything later. Leave
+out `--cwd`, and list the project's open tracker items before you say nothing
+is outstanding. A date typed into `--since` is how this goes wrong: the day
+after a 15:00 decision skips the 17:10 session that reopened it.
 
 **4. `stats` counts what it discovered, not what is readable.** It never opens
 a transcript, by design — it says so in the payload, `"transcript_health":
@@ -91,12 +92,12 @@ where they disagree, `--help` describes the binary you are actually running.
 2. **Discover with metadata.** Two things distort discovery before any trap
    does, and both are properties of the corpus rather than of your query:
 
-   - **Worktrees.** OpenCode records its project root. Codex uses its recorded
-     Git origin when present, which usually recovers the parent project name;
-     older/non-Git Codex sessions fall back to the worktree directory. Claude
-     and Pi expose neither source, so their worktree sessions always use that
-     fallback. A reused worktree path can hold work from several projects over
-     time: if completeness matters, search without `--repo` and inspect `cwd`.
+   - **Worktrees.** `--repo` goes by a project's name, and a worktree kept in
+     one of the usual places has its project's (`list --help` lists them under
+     `--repo`). One kept anywhere else goes by its own directory's name, unless
+     OpenCode or a Codex Git origin says better. A reused worktree path can hold
+     work from several projects over time: if completeness matters, search
+     without `--repo` and inspect `cwd`.
    - **Other agents are writing to the corpus while you read it.** Hit counts
      and roles move under you, and a sibling answering your question can put
      its answer into your results. `--until -30m` gives a stable snapshot;
@@ -176,8 +177,12 @@ where they disagree, `--help` describes the binary you are actually running.
 | Whole transcript | `session-browser get ID --output build/session.md` |
 | Drop harness/scratch noise | `--exclude-cwd /private/tmp/` (repeatable, applied before `--limit`) |
 | A stable snapshot while other agents are working | add `--until -30m` |
-| Every time an agent ran a command, and what came back | `session-browser calls cue --tool Bash --format text` (`--errors` for failures only) |
-| Which subcommands of it were used, how often | `session-browser calls cue --count-by` |
+| Every time an agent ran a command, and what came back | `session-browser calls --command cue --format text` (`--errors` for failures only) — what was *run*, whichever tool ran it; a mention in an argument, a quoted string or a heredoc is not a hit |
+| Which subcommands of it were used, how often | `session-browser calls --command cue --count-by` |
+| What one session ran, or where it went wrong | `session-browser calls --session ID --format text`, or with `--errors` |
+| What the user asked for, in every project, over some days | `session-browser messages --since -3d --no-subagents --no-commands --format text`; `--role user,assistant` for both voices. It goes by when each message was written, not by when its session last did anything |
+| Sessions that worked in a directory or on a file, wherever they started | `session-browser list --touches PATH` (the same flag on `search`, `calls`, `messages` and `stats`) |
+| What came after a session you know | `session-browser list --after ID`; `--before ID2` as well for the span between the two |
 | Which skills the model loaded, how often | `session-browser calls 'skill": "' --tool Skill --count-by` — a slash command the user typed is not a Skill call; parsing the `.jsonl` by hand double-counts calls |
 | When something was first said | `search "phrase" --sort first-said` — `--sort oldest` is by last activity; `first_said_at` is on each result |
 | Today's or yesterday's sessions | `--since today`, or `--since yesterday --until yesterday` (local days) |
@@ -261,7 +266,7 @@ Judgment `--help` does not carry:
 | Hand-computing a window from a timestamp to find neighbours | `list --around ID` — one call, anchor excluded, signed `offset` |
 | Raising `--limit` to reach an old session | Heed the truncation warning: `--sort oldest` or a `--since`/`--until` window gets there directly |
 | Raising `--limit` because scratch sessions fill the results | Subtract them: `--exclude-cwd <path>`, which runs before `--limit` |
-| Assuming `--repo` always recovers a worktree's parent project | OpenCode has a project root and Codex often has an origin; origin-missing Codex, Claude and Pi fall back to the *worktree directory*. Search unscoped and inspect `cwd` when completeness matters |
+| Assuming `--repo` always recovers a worktree's parent project | It does for the usual worktree directories; one kept elsewhere goes by its *own* name. Search unscoped and inspect `cwd` when completeness matters |
 | Answer found, but its artifact doesn't match the question's nouns | Wrong workstream — vocabulary recurs across projects; treat it as unconfirmed and keep searching |
 | Your own or a sibling session pollutes results | Yours and its subagents are auto-excluded; for a concurrent sibling add `--until -30m` |
 | Pasting a full transcript into the final answer | Summarize it |

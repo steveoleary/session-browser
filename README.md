@@ -157,7 +157,7 @@ flow when space is tight.
 ## Command line
 
 Running `session-browser` with no arguments opens the TUI. The same history is
-available through four commands for agents, scripts, and targeted retrieval:
+available through six commands for agents, scripts, and targeted retrieval:
 
 ```bash
 # Browse recent sessions from this project
@@ -181,8 +181,29 @@ session-browser get claude:7645 --brief
 # Read recent user and assistant messages together, sharing a text budget
 session-browser get claude:7645 --recent 8 --budget 6000
 
+# Every push an agent ran last week, and what came back
+session-browser calls --command 'git push' --since -1w --format text
+
+# Which git subcommands get used, and how often
+session-browser calls --command git --count-by
+
+# Everything you typed today, in every project, oldest first
+session-browser messages --since today --no-subagents --sort oldest
+
 # Summarise projects, providers, activity, and working directories
 session-browser stats --here
+```
+
+The same filters work on all of them but `get`, which reads the sessions you
+name. Two go beyond a project and a date:
+
+```bash
+# Sessions that worked on a project, wherever they were started
+session-browser list --touches ~/Projects/my-app
+
+# What came after a session you know about, or after one entry of it
+session-browser list --here --after claude:7645
+session-browser search "rollback" --after claude:7645:120
 ```
 
 ### Ignoring noisy paths
