@@ -2266,11 +2266,13 @@ def _text_blocks(*texts: str) -> list[dict]:
             _v2_tool("shell", "completed", input={}, content=[], metadata={"exit": 1}),
             [("", {"exit_code": 1, "is_error": True})],
         ),
-        # A silent success has nothing to say.
+        # A silent success: finished, which a lone call would not say.
         (
             _v2_tool("shell", "completed", input={}, content=[], metadata={"exit": 0}),
-            [],
+            [("", {"exit_code": 0})],
         ),
+        # No text and no mark: nothing for an entry to hold.
+        (_v2_tool("glob", "completed", input={}, content=[]), []),
         (
             _v2_tool(
                 "edit",

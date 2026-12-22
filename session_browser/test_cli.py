@@ -4384,6 +4384,16 @@ def test_calls_and_get_read_an_opencode_session(tmp_path, monkeypatch, capsys):
                                     "input": {"command": "frob --wait"},
                                 },
                             },
+                            {
+                                **shell,
+                                "id": "call_3",
+                                "state": {
+                                    "status": "completed",
+                                    "input": {"command": "frob --quiet"},
+                                    "content": [],
+                                    "metadata": {"exit": 0},
+                                },
+                            },
                             {"type": "text", "text": "there is no pen"},
                         ],
                     ),
@@ -4402,6 +4412,8 @@ def test_calls_and_get_read_an_opencode_session(tmp_path, monkeypatch, capsys):
     ] == [
         ("shell", 'shell({"command": "frob --count"})', "no pen", True, 3),
         ("shell", 'shell({"command": "frob --wait"})', None, None, None),
+        # Printed nothing, and is not to be taken for the one still running.
+        ("shell", 'shell({"command": "frob --quiet"})', "", False, 0),
     ]
     assert calls[0]["timestamp"] == "2026-10-18T18:26:42.100000+00:00"
 

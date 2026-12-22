@@ -3375,9 +3375,10 @@ def _opencode_tool_entries(
 
     The shell records its exit code in ``state.metadata.exit`` while the
     state stays "completed", so a non-zero one is a failure, as Codex's is. A
-    code-mode script that fails says so in ``state.metadata.error`` alone. A
-    failure is kept even when it left no text, because the entry is what
-    carries the mark; a success that printed nothing is not.
+    code-mode script that fails says so in ``state.metadata.error`` alone.
+    Either mark, a failure or an exit code of any value, is kept even when
+    there was no text, because the entry is what carries it: without one, a
+    command that succeeded in silence reads as a call still running.
     """
     inp = state.get("input", {})
     args = inp if isinstance(inp, str) else _json_compact(inp)
@@ -3398,7 +3399,7 @@ def _opencode_tool_entries(
     if code or status == "error" or metadata.get("error") is True:
         output["is_error"] = True
     texts = [text for text in outputs if isinstance(text, str) and text]
-    if not texts and "is_error" in output:
+    if not texts and ("is_error" in output or "exit_code" in output):
         texts = [""]
     for text in texts:
         yield TranscriptEntry("tool", text, answered, output)
