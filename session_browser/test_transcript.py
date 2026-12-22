@@ -2905,6 +2905,33 @@ class TestOpencodeV2:
             )
         assert result.match_count == 0
 
+    def test_reasoning_is_never_read_for_a_session_that_does_match(self, tmp_path):
+        # The entries come out the same if the join lets it through, only
+        # slower, so what is held here is the rows and not the answer.
+        make_opencode_v2_db(
+            tmp_path, {"ses_1": {"messages": V2_MIXED}}, part_table=True
+        )
+        session = Session(id="ses_1", provider="opencode")
+        read = []
+        reader = transcript_mod._opencode_v2_entries_from_rows
+        h1, h2 = self._home(tmp_path)
+        with (
+            h1,
+            h2,
+            patch.object(
+                transcript_mod,
+                "_opencode_v2_entries_from_rows",
+                lambda rows: read.append(rows) or reader(rows),
+            ),
+        ):
+            (found,) = search_sessions([session], "numbat")
+            load_transcript(session)
+        assert found.match_count == 1
+        bulk, single = read
+        assert bulk == single
+        pieces = [json.loads(row[4])["type"] for row in bulk if row[4]]
+        assert pieces == ["text", "tool", "text", "text"]
+
     def test_a_message_is_decoded_once_however_many_pieces_it_has(self, tmp_path):
         reply = {"content": [], "cost": 7}
         pieces = [{"type": "text", "text": f"line {n}"} for n in range(6)]
