@@ -1,0 +1,444 @@
+"""Tests for the shell commands read out of a recorded tool call."""
+
+from __future__ import annotations
+
+import json
+import random
+import time
+
+import pytest
+
+from session_browser.shell_commands import (
+    ShellCommand,
+    call_commands,
+    call_scripts,
+    split_script,
+)
+
+
+def argvs(script: str) -> list[tuple[str, ...]]:
+    return [c.argv for c in split_script(script)]
+
+
+def lines(script: str) -> list[str]:
+    """Each command's words joined by spaces: enough where none holds one."""
+    return [" ".join(argv) for argv in argvs(script)]
+
+
+class TestSplitting:
+    @pytest.mark.parametrize(
+        "script",
+        [
+            "frob a; frob b",
+            "frob a && frob b",
+            "frob a || frob b",
+            "frob a | frob b",
+            "frob a |& frob b",
+            "frob a & frob b",
+            "frob a\nfrob b",
+            "frob a # and ; more\nfrob b",
+            "frob a >/dev/null 2>&1; 2>err.log frob b <in",
+            "frob a &>all.log && frob b >| out",
+            "(frob a); { frob b; }",
+            "( cd_ish= ; frob a ) && frob b",
+            "! frob a\n\n  \nfrob b;",
+            "X=1 Y='a b' frob a; Z=2; frob b",
+            "frob \\\n  a; frob b",
+        ],
+    )
+    def test_separators_groups_and_redirections(self, script):
+        assert lines(script) == ["frob a", "frob b"]
+
+    def test_quotes_and_backslashes_hide_separators(self):
+        assert argvs(r"""frob 'a; b' "c && \"d\"" e\;f g"h"'i' $'j\tk\x21'""") == [
+            ("frob", "a; b", 'c && "d"', "e;f", "ghi", "j\tk!")
+        ]
+
+    def test_an_expansion_keeps_its_source(self):
+        assert argvs('"$HOME/bin/frob" ${x:-"a b"} $1 a$') == [
+            ("$HOME/bin/frob", '${x:-"a b"}', "$1", "a$")
+        ]
+
+    def test_a_no_break_space_is_part_of_a_word(self):
+        assert argvs("frob a\u00a0b") == [("frob", "a\u00a0b")]
+
+    @pytest.mark.parametrize(
+        ("script", "expected"),
+        [
+            ("if frob a; then frob b; elif frob c; then :; else frob d; fi", "abcd"),
+            ("while ! frob a; do frob b; done < <(frob c)", "abc"),
+            ("for f in x y; do frob a; done; frob b", "ab"),
+            ("for f in $(frob a); do frob b; done", "ab"),
+            ("for ((i=0; i<3; i++)); do frob a; done", "a"),
+            ("until frob a\ndo\n  frob b\ndone", "ab"),
+            (
+                'case "$x" in a|b) frob a;; (c) frob b ;& *) frob c; esac; frob d',
+                "abcd",
+            ),
+            ("out=$(case x in x) frob a;; esac); frob b", "ab"),
+            ("frobbed() { frob a; }; frob b", "ab"),
+            ("function frobbed { frob a; }; frob b", "ab"),
+            ("if [[ $x == a && ( -f y || z > w ) ]]; then frob a; fi", "a"),
+            ("n=$((1 + $(frob a) << 2)); ((n++)); frob b", "ab"),
+            ("names=(frob x\n  frob y); declare -a q=(frob\nz); frob a", "a"),
+            ("time (frob a); time -p { frob b; }", "ab"),
+        ],
+    )
+    def test_compound_commands_are_taken_apart(self, script, expected):
+        ran = [argv[1] for argv in argvs(script) if argv[0] == "frob"]
+        assert "".join(ran) == expected
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            'echo "$(frob a)"',
+            "echo $(frob a)",
+            "echo `frob a`",
+            'echo "`frob a`"',
+            "X=$(frob a) echo",
+            "X=$(frob a)",
+            'echo "${x:-$(frob a)}"',
+            "diff <(frob a) other",
+            "echo hi > $(frob a)",
+            "echo $( (frob a) )",
+            "bash -c 'frob a'",
+            'zsh -lc "frob a"',
+            "sh -euo pipefail -c 'frob a' name",
+            "timeout 5 bash -c 'bash -c \"frob a\"'",
+            "bash <<EOF\nfrob a\nEOF",
+            "bash -s -- x <<'EOF'\nfrob a\nEOF",
+            "bash <<< 'frob a'",
+        ],
+    )
+    def test_nested_commands_are_found_once(self, script):
+        assert lines(script).count("frob a") == 1
+
+    def test_nested_commands_follow_the_one_that_holds_them(self):
+        assert lines("one $(two `three`) | four") == [
+            "one $(two `three`)",
+            "two `three`",
+            "three",
+            "four",
+        ]
+
+    def test_a_substitution_in_a_double_quoted_script_is_read_once(self):
+        assert [a[0] for a in argvs('bash -c "frob $(date) \\$(id)"')] == [
+            "bash",
+            "frob",
+            "date",
+            "id",
+        ]
+
+    def test_a_heredoc_is_data(self):
+        script = (
+            "cat > notes <<'EOF' && frob a\n"
+            "frob no; it's $(frob no)\n"
+            "EOF\n"
+            "python3 - <<-END | frob b\n"
+            "\tfrob no\n"
+            "\tEND\n"
+            'frob c "$(cat <<EOF\nfrob "no\nEOF\n)"\n'
+            "frob d"
+        )
+        ran = [a[1] for a in argvs(script) if a[0] == "frob"]
+        assert ran == ["a", "b", 'c "'[0], "d"]
+
+    def test_text_is_the_commands_own_source(self):
+        script = "cd /p && FOO=1 timeout 30 ~/bin/frob 'a b' 2>&1 <<EOF | head\nx\nEOF"
+        assert [c.text for c in split_script(script)] == [
+            "cd /p",
+            "FOO=1 timeout 30 ~/bin/frob 'a b' 2>&1 <<EOF",
+            "head",
+        ]
+
+
+class TestWrappers:
+    @pytest.mark.parametrize(
+        "prefix",
+        [
+            "sudo",
+            "sudo -n -u root",
+            "sudo --user root FOO=1",
+            "env",
+            "env -i -u HOME A=1 B=2",
+            "/usr/bin/env",
+            "command",
+            "exec",
+            "exec -a name",
+            "nohup",
+            "time",
+            "time -p",
+            "time A=1",
+            "/usr/bin/time -l",
+            "timeout 30",
+            "timeout -k 5 --signal KILL 30s",
+            "timeout --signal=KILL 30",
+            "gtimeout 1m",
+            "nice",
+            "nice -n 10",
+            "nice -10",
+            "xargs",
+            "xargs -0 -n 1 -P4 -I {}",
+            "xargs -n1 -I{} --max-procs 4",
+            "caffeinate -dims",
+            "caffeinate -i -t 60",
+            "stdbuf -oL -e 0",
+            "sudo env A=1 nohup nice -n 5",
+        ],
+    )
+    def test_the_wrapped_command_is_the_command(self, prefix):
+        (command,) = split_script(f"{prefix} ~/bin/frob list")
+        assert command.argv == ("~/bin/frob", "list")
+        assert command.name == "frob"
+        assert command.wrappers
+        assert command.text == f"{prefix} ~/bin/frob list"
+
+    @pytest.mark.parametrize(
+        "script", ["env", "command -v frob", "command -V frob", "exec 3<x", "xargs -0"]
+    )
+    def test_a_wrapper_that_wraps_nothing_is_itself_the_command(self, script):
+        (command,) = split_script(script)
+        assert command.wrappers == ()
+        assert command.name == script.split()[0]
+
+
+class TestAfter:
+    def test_name_is_compared_whole_and_by_basename(self):
+        (command,) = split_script("~/bin/frob list --all")
+        assert command.after(["frob"]) == ("list", "--all")
+        assert command.after(["/opt/frob"]) == ("list", "--all")
+        assert command.after(["frob", "list"]) == ("--all",)
+        for other in (["fro"], ["Frob"], ["frob", "lis"], ["list"], ["frob", "--all"]):
+            assert command.after(other) is None
+
+    def test_a_wrapper_answers_too(self):
+        (command,) = split_script("sudo timeout 30 frob x")
+        assert command.after(["frob"]) == ("x",)
+        assert command.after(["timeout"]) == ("frob", "x")
+        assert command.after(["sudo", "timeout", "frob"]) == ("x",)
+        assert command.after(["sudo", "frob"]) is None
+
+    def test_gits_global_options_are_looked_past(self):
+        (command,) = split_script("git -C /p -c a.b=c --no-pager log -3")
+        assert command.after(["git"]) == ("log", "-3")
+        assert command.after(["git", "log"]) == ("-3",)
+        assert command.after(["git", "-C", "/p"]) is not None
+        assert split_script("git --version")[0].after(["git"]) == ("--version",)
+        assert split_script("frob -C /p log")[0].after(["frob", "log"]) is None
+
+
+def codex(javascript: str) -> list[str]:
+    return call_scripts("exec", f"exec({javascript}\n)")
+
+
+class TestCallScripts:
+    @pytest.mark.parametrize(
+        ("tool", "arguments"),
+        [
+            ("Bash", {"command": "frob a", "description": "never frob b"}),
+            ("Monitor", {"command": "frob a", "timeout_ms": 5}),
+            ("run_terminal_command", {"command": "frob a"}),
+            ("shell", {"command": ["bash", "-lc", "frob a"], "workdir": "/p"}),
+            ("shell", {"command": ["frob", "a"]}),
+            ("exec_command", {"cmd": "frob a", "workdir": "/p"}),
+        ],
+    )
+    def test_where_each_tool_keeps_its_script(self, tool, arguments):
+        assert call_scripts(tool, f"{tool}({json.dumps(arguments)})") == ["frob a"]
+
+    def test_an_argument_list_is_quoted_back(self):
+        text = f"shell({json.dumps({'command': ['frob', 'a b', '$x']})})"
+        assert [c.argv for c in call_commands("shell", text)] == [("frob", "a b", "$x")]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'Read({"file_path": "/p/frob"})',
+            'Write({"content": "\\"command\\": \\"frob a\\""})',
+            "apply_patch(*** Begin Patch\n+frob a)",
+            'Bash({"command": 7})',
+            'Bash({"command": "  "})',
+            'Bash({"command": "frob',
+            "Bash([1])",
+            "Bash()",
+        ],
+    )
+    def test_a_call_with_no_script_has_none(self, text):
+        assert call_scripts(text.partition("(")[0], text) == []
+
+    @pytest.mark.parametrize(
+        ("javascript", "expected"),
+        [
+            (
+                (
+                    'const r = await tools.exec_command({cmd:"frob a",workdir:"/p"});\n'
+                    "text(r.output);"
+                ),
+                ["frob a"],
+            ),
+            (
+                (
+                    "text(await tools.exec_command({\"cmd\": 'frob a', yield: 1}));"
+                    "text(await tools.exec_command({workdir: `/p`, cmd: `frob b`}))"
+                ),
+                ["frob a", "frob b"],
+            ),
+            (
+                (
+                    'const cmd = "frob a";\n'
+                    "const r = await tools.exec_command({cmd, workdir})"
+                ),
+                ["frob a"],
+            ),
+            (
+                (
+                    "const cmds = ['frob a', 'frob b']\n"
+                    "const rs = await Promise.all(cmds.map(cmd =>"
+                    " tools.exec_command({cmd, workdir: '/p'})));\n"
+                    "rs.forEach((r, i) => text(JSON.stringify({cmd: cmds[i], r})))"
+                ),
+                ["frob a", "frob b"],
+            ),
+            (
+                (
+                    'const jobs = [["first", "frob a"], ["second", "frob b"]];\n'
+                    "await Promise.allSettled(jobs.map(async ([label, cmd]) => {\n"
+                    "  const r = await tools.exec_command({cmd}); return {label, r}; }))"
+                ),
+                ["frob a", "frob b"],
+            ),
+            (
+                (
+                    'const jobs = [{name: "status", cmd: "frob a"}];\n'
+                    "await Promise.all(jobs.map(async x =>"
+                    " ({name: x.name, ...(await tools.exec_command({cmd: x.cmd}))})))"
+                ),
+                ["frob a"],
+            ),
+            (
+                (
+                    'for (const {name, cmd} of [{name: "n", cmd: "frob a"}]) {\n'
+                    "  text(name); await tools.exec_command({cmd}) }"
+                ),
+                ["frob a"],
+            ),
+            (
+                (
+                    "const run = async (cmd, ms = 10) => tools.exec_command({cmd, ms});\n"
+                    "await run('frob a'); text(await run(`frob b`, 20))"
+                ),
+                ["frob a", "frob b"],
+            ),
+            (
+                (
+                    "async function run(label, cmd) { await tools.exec_command({cmd}) }\n"
+                    'await run("one", "frob a")'
+                ),
+                ["frob a"],
+            ),
+            (
+                # Two runs, and one record: the text says nothing of how many.
+                (
+                    "for (const f of ['x', 'y'])"
+                    " await tools.exec_command({cmd: `frob ${f} --all`})"
+                ),
+                ["frob ${f} --all"],
+            ),
+            (
+                (
+                    'await eval(load("run"))(`frob a; ls`);'
+                    ' await eval(load("sheet"))("left", 3)'
+                ),
+                ["frob a; ls"],
+            ),
+            (
+                # Handed over itself or by name, in the order they are written.
+                (
+                    "const cmds = ['frob a', 'frob b'];\n"
+                    "await tools.exec_command({cmd: 'frob c'});\n"
+                    "for (const cmd of cmds) await tools.exec_command({cmd})"
+                ),
+                ["frob a", "frob b", "frob c"],
+            ),
+            (
+                # No command here is handed over by name, so a list of strings
+                # is only that.
+                (
+                    "const notes = ['frob is slow', 'try again'];\n"
+                    "await tools.exec_command({cmd: 'frob a'}); text('all done')"
+                ),
+                ["frob a"],
+            ),
+            ("// tools.exec_command({cmd: 'no'})\n/* exec_command({cmd:'no'}) */", []),
+            (
+                'const p = "exec_command({cmd: \\"no\\"})"; await tools.apply_patch(p)',
+                [],
+            ),
+            ("await tools.write_stdin({session_id: 7, chars: ''})", []),
+            ("await tools.exec_command({cmd: pick(), name: 'no no'})", []),
+        ],
+    )
+    def test_codex_scripts_are_told_by_where_they_stand(self, javascript, expected):
+        assert codex(javascript) == expected
+
+    def test_javascript_escapes_are_decoded(self):
+        assert codex(
+            r"""tools.exec_command({cmd: "frob \"a\" '\\n'\n\x41\u0042\u{43}\ud83d\ude00\/"})"""
+        ) == ["frob \"a\" '\\n'\nABC\U0001f600/"]
+
+    def test_what_code_fills_in_is_one_opaque_word_part(self):
+        (script,) = codex(
+            r"tools.exec_command({cmd: `frob ${JSON.stringify({f})}/x \${HOME} $1`})"
+        )
+        assert script == "frob ${…}/x ${HOME} $1"
+        assert argvs(script) == [("frob", "${…}/x", "${HOME}", "$1")]
+
+
+# fmt: off
+SHELL_PIECES = [
+    "$(", "`", "\\`", '"$(', '"', "'", "${", "${x:-", '"${x:-', "((", "$((", "$(( (",
+    "(", "a(", "{ ", "case x in ", "case x in a) ", ";;", "[[ ", "\\", "$'", "x=(",
+    "a|b&", "<(", "time ", "sudo ", "env ", "xargs xargs ", "bash -c '", 'bash -c "',
+    '-c \\"', "for ", "if ", "f() ", "# ", "$", "!(", "1>", "&>", "${`", '"`', "&",
+    "<<<", "a=", ")", "}", "]]", ";", "esac", "done", "frob", " in ", "|", " ", "\n",
+    "\\\n", "\t", "\u00a0", "\x00", "EOF", "<<EOF\n", "bash <<EOF\n",
+]
+JS_PIECES = [
+    "exec_command({cmd:", "exec_command(", "exec_command({cmd})", "exec_command({...",
+    "exec_command({cmd:a.map(f).join('')});", 'load("a")(`b c`);', "`${", "`", '"',
+    "'", '\\"', '"\\', "/", "/a", "\\/", "/[", "/*", "//", "(", "[", "{", "}", ")",
+    "a+", '"a"+', "const a=b;", "const a=a+a;", "const a=[...a,...a];", "const cmd=",
+    "const a=`${a} ${a}`;", "const f=x=>f(f(x));", "cmds.map(c=>", "x=>", "f(", "=>",
+    "...", "a.b", "a?", "for(const a of ", "[a,", "{a:", "const [", "function f(",
+    ".map(", "1", "cmd", "a", ",", ":", ";", "=", " ", "\n",
+]
+# fmt: on
+
+
+class TestHostileInput:
+    """A transcript can hold anything. Whatever it is, reading it ends."""
+
+    def test_nothing_raises(self):
+        rnd = random.Random(20261222)
+        for _ in range(4000):
+            shell = "".join(rnd.choices(SHELL_PIECES, k=rnd.randint(1, 40)))
+            for command in split_script(shell):
+                assert isinstance(command, ShellCommand)
+                assert command.argv
+                assert command.text
+                command.after(["git", "log"])
+            script = "".join(rnd.choices(JS_PIECES, k=rnd.randint(1, 40)))
+            assert all(type(s) is str for s in codex("exec_command;" + script))
+
+    @pytest.mark.parametrize("read", [split_script, codex])
+    def test_the_work_is_linear(self, read):
+        # 50,000 characters of one piece over and over. Each takes well under
+        # half a second here; a scan restarted at every piece takes minutes,
+        # so the bound can be far too generous for a busy machine and still
+        # tell the two apart.
+        pieces = SHELL_PIECES if read is split_script else JS_PIECES
+        head = "" if read is split_script else "exec_command({cmd:q}); const q='x y';"
+        for piece in pieces:
+            started = time.perf_counter()
+            read(head + piece * (50_000 // len(piece)))
+            assert time.perf_counter() - started < 20, piece
