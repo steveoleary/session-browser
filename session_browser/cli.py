@@ -520,7 +520,8 @@ commands, and there is one record per command whose binary is NAME: two in one
 call are two records with one "entry_index". Arguments, quoted text and heredoc
 bodies never match. Commands inside $(...), loops and bash -c "..." do, and so
 does one behind sudo, env, timeout, xargs, time, nice or nohup, which may be
-NAME themselves. A command that a loop repeats is one record. Not seen: a
+NAME themselves, with their own options as written or with none of them:
+"timeout 30 frob" and "timeout frob" both find timeout 30 frob list. A command that a loop repeats is one record. Not seen: a
 command that code assembled, and one handed to another program to run (ssh,
 find -exec).
 "command" is that command's own source text, clipped as the rest are. It is
@@ -845,7 +846,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="only shell commands that ran NAME, one record per command. The "
         "binary's basename must equal NAME, case included: frob finds "
         "~/bin/frob, not frobnicate and not a mention of frob. NAME may "
-        "carry the words that must follow it: 'frob list'",
+        "carry the words that must follow it: 'frob list', 'timeout 30'",
     )
     p_calls.add_argument(
         "--session",

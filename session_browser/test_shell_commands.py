@@ -245,6 +245,16 @@ class TestAfter:
         assert command.after(["sudo", "timeout", "frob"]) == ("x",)
         assert command.after(["sudo", "frob"]) is None
 
+    def test_a_wrapper_answers_as_it_was_written_too(self):
+        (command,) = split_script("sudo -u root FOO=1 timeout 30 git -C /p log")
+        assert command.wrappers == (("sudo", "-u", "root", "FOO=1"), ("timeout", "30"))
+        assert command.after(["timeout", "30"]) == ("git", "-C", "/p", "log")
+        assert command.after(["timeout", "30", "git", "-C"]) == ("/p", "log")
+        assert command.after(["sudo", "-u", "root"])[:2] == ("FOO=1", "timeout")
+        assert command.after(["sudo"])[0] == "timeout"
+        assert command.after(["timeout", "3"]) is None
+        assert command.after(["30"]) is None
+
     def test_gits_global_options_are_looked_past(self):
         (command,) = split_script("git -C /p -c a.b=c --no-pager log -3")
         assert command.after(["git"]) == ("log", "-3")

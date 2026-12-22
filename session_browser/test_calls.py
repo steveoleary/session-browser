@@ -169,7 +169,8 @@ class TestCommand:
         assert len(commands(cli("--command", "git log"))) == 2
 
     def test_a_wrapper_can_be_asked_for(self, cli):
-        assert commands(cli("--command", "timeout")) == ["timeout 9 frob"]
+        for name in ("timeout", "timeout 9", "timeout frob", "timeout 9 frob"):
+            assert commands(cli("--command", name)) == ["timeout 9 frob"]
 
     def test_pattern_narrows_by_the_commands_own_text(self, cli):
         # "head" is in the call that ran frob, and not in the frob command.

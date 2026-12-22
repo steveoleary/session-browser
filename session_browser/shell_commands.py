@@ -40,15 +40,16 @@ class ShellCommand:
     """One command a script ran.
 
     ``argv`` is the command itself, unquoted: ``timeout 30 ~/bin/frob "a b"``
-    has argv ``("~/bin/frob", "a b")`` and wrappers ``("timeout",)``. A word
-    holding an expansion keeps its source (``$HOME``, ``$(date)``). ``text`` is
-    the source of the whole command, wrappers, leading assignments and
-    redirections included, without the body of a heredoc.
+    has argv ``("~/bin/frob", "a b")`` and wrappers ``(("timeout", "30"),)``,
+    each one's name and its own arguments. A word holding an expansion keeps
+    its source (``$HOME``, ``$(date)``). ``text`` is the source of the whole
+    command, wrappers, leading assignments and redirections included, without
+    the body of a heredoc.
     """
 
     argv: tuple[str, ...]
     text: str
-    wrappers: tuple[str, ...] = ()
+    wrappers: tuple[tuple[str, ...], ...] = ()
 
     @property
     def name(self) -> str:
@@ -61,19 +62,21 @@ class ShellCommand:
 
         *invocation* is a command name and any words that must come straight
         after it. The name is compared by basename; a wrapper counts as well
-        as the command it wraps, so ``timeout 30 frob x`` answers to
-        ``["frob"]``, to ``["timeout"]`` and to ``["timeout", "frob"]``.
+        as the command it wraps, with or without its own arguments, so
+        ``timeout 30 frob x`` answers to ``["frob"]``, ``["timeout"]``,
+        ``["timeout", "frob"]`` and ``["timeout", "30", "frob"]``.
         git's global options are looked past, so ``git -C dir log`` answers to
         ``["git", "log"]``.
         """
         name = invocation[0].rpartition("/")[2]
         rest = tuple(invocation[1:])
-        words = self.wrappers + self.argv
         for at in range(len(self.wrappers) + 1):
-            if words[at].rpartition("/")[2] != name:
+            chain = (*self.wrappers[at:], self.argv)
+            if chain[0][0].rpartition("/")[2] != name:
                 continue
-            following = words[at + 1 :]
-            for tail in (_past_git_options(name, following), following):
+            bare = (*(wrapper[0] for wrapper in chain[:-1]), *self.argv)[1:]
+            written = tuple(word for words in chain for word in words)[1:]
+            for tail in (_past_git_options(name, bare), bare, written):
                 if tail[: len(rest)] == rest:
                     return tail[len(rest) :]
         return None
@@ -504,7 +507,7 @@ class _Splitter:
             words = command.words
             at, wrappers = 0, []
             while (inner := _wrapped_at(words, at)) > at:
-                wrappers.append(words[at])
+                wrappers.append(tuple(words[at:inner]))
                 at = inner
             argv = tuple(words[at:])
             text = self.s[command.start : command.end]
