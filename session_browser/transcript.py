@@ -151,7 +151,8 @@ _ROLE_LABELS = {
 }
 
 # Filterable roles: the four entry roles plus the "error" pseudo-role
-# (failed tool calls, where the provider records a failure flag).
+# (failed tool calls, and an OpenCode turn that ended in an error, where the
+# provider records a failure flag).
 FILTER_ROLES = ("user", "assistant", "tool", "system", "error")
 
 
@@ -174,7 +175,7 @@ def entry_label(entry: TranscriptEntry) -> str:
 
 def entry_matches_roles(entry: TranscriptEntry, roles: set[str]) -> bool:
     """True if the entry's role is in *roles*; the "error" pseudo-role
-    matches tool entries whose provider recorded a failure."""
+    matches entries whose provider recorded a failure."""
     if entry.role in roles:
         return True
     return (
@@ -3418,17 +3419,24 @@ def _opencode_v2_entries_from_rows(
     rows, 79 neither and none both (2.6.6, 2026-12-22). A message that ever has
     both is read from its rows, the newer of the two places.
 
-    Rows of any other type (``idle``, which closes a turn with its outcome,
-    and whatever a later release adds) are bookkeeping and yield nothing, as
-    v1's step-start/step-finish do -- except a background subagent's result
-    (see _opencode_v2_synthetic_entry).
+    A turn that failed leaves an ``error`` on the message it was answering
+    with, usually one with no pieces at all; it follows whatever there is. Two
+    more types are text the harness put in the model's context, and are kept
+    as system entries: ``synthetic`` and a ``compaction``'s summary (see
+    _opencode_v2_injected_entry).
+
+    Rows of any other type (``idle``, which closes a turn with its outcome and
+    repeats its error, a ``system`` notice of changed skills, and whatever a
+    later release adds) are bookkeeping and yield nothing, as v1's
+    step-start/step-finish do. So are the skill bodies on a user row: the
+    person named the skill, and did not write it.
     """
     for _mid, group in groupby(rows, key=itemgetter(1)):
         # A row per piece, each repeating its message, whose JSON is decoded
         # once here whatever the number of pieces.
         pieces = list(group)
         _sid, _mid, data, msg_ms, first_piece, _, mtype = pieces[0]
-        if mtype not in ("user", "assistant", "synthetic"):
+        if mtype not in ("user", "assistant", "synthetic", "compaction"):
             continue
         msg = _opencode_json(data) or {}
         if mtype == "assistant":
@@ -3441,12 +3449,14 @@ def _opencode_v2_entries_from_rows(
             for piece, written in content:
                 if isinstance(piece, dict):
                     yield from _opencode_v2_piece_entries(piece, written)
+            if msg.get("error"):
+                yield from _opencode_v2_error_entries(msg, msg_ms)
         elif mtype == "user":
             text = msg.get("text")
             if isinstance(text, str) and text:
                 yield TranscriptEntry("user", text, _opencode_time(msg_ms))
         else:
-            entry = _opencode_v2_synthetic_entry(msg, _opencode_time(msg_ms))
+            entry = _opencode_v2_injected_entry(mtype, msg, _opencode_time(msg_ms))
             if entry is not None:
                 yield entry
 
@@ -3460,36 +3470,78 @@ def _opencode_json(raw) -> dict | None:
     return obj if isinstance(obj, dict) else None
 
 
-_OPENCODE_SUBAGENT_RESULT = {"kind": "injected", "subtype": "task_notification"}
+def _opencode_v2_error_entries(
+    msg: dict, written: int | None
+) -> Iterator[TranscriptEntry]:
+    """Why an assistant message stopped short, as OpenCode recorded it.
 
+    ``error`` is {type, message, ...}: a provider's usage limit on 79 messages
+    here, and "aborted" on 5 the person cancelled (2026-12-22). Without it, a
+    session that got no reply did not say why. A system entry, since neither
+    side of the conversation wrote it, and dated when the message closed,
+    which is when the error came.
 
-def _opencode_v2_synthetic_entry(msg: dict, ts: str) -> TranscriptEntry | None:
-    """A background subagent's result, as the parent received it.
-
-    OpenCode 2.3's subagent tool returns at once ("working in the background")
-    and the child's answer arrives later in the PARENT as a ``synthetic`` row:
-    ``metadata`` {source: "subagent", childID, agent, state} and ``text``
-    ``<subagent sessionID=... state=...>result</subagent>``, which the
-    parent's next turn answers. Under 2.0 that result came back inside the
-    tool output. Dropped, the parent read as a spawn and then a reply to
-    nothing. Kept as a system entry, the shape a Claude task notification
-    takes, since nobody typed it.
-
-    Keyed on source == "subagent" rather than on the row type: one such row
-    was all there was to see (2026-11-14), and another source could mean
-    anything.
+    The text is the message alone. The type goes in the metadata rather than
+    in front of it, because the two are separate values of the raw row and a
+    phrase across the join is one the raw prefilter would rule out.
     """
-    meta = msg.get("metadata")
-    text = msg.get("text")
-    if not isinstance(meta, dict) or meta.get("source") != "subagent":
-        return None
+    error = _opencode_dict(msg.get("error"))
+    kind, text = error.get("type"), error.get("message")
+    if not isinstance(text, str) or not text:
+        text = kind
+    if not isinstance(text, str) or not text:
+        return
+    closed = _opencode_dict(msg.get("time")).get("completed")
+    metadata = {"kind": "error", "is_error": True}
+    if kind:
+        metadata["type"] = kind
+    yield TranscriptEntry("system", text, _opencode_time(closed, written), metadata)
+
+
+# Sources of a ``synthetic`` row that report on something left running, as a
+# Claude task notification does.
+_OPENCODE_TASK_SOURCES = ("subagent", "shell")
+
+
+def _opencode_v2_injected_entry(
+    mtype: str, msg: dict, ts: str
+) -> TranscriptEntry | None:
+    """Text the harness wrote into the conversation, as a system entry in the
+    shape Claude's own takes, since nobody typed it.
+
+    A ``synthetic`` row is one of three things. A background subagent's
+    result, ``metadata`` {source: "subagent", childID, agent, state} and
+    ``text`` ``<subagent sessionID=... state=...>result</subagent>``: since
+    OpenCode 2.3 the subagent tool returns at once ("working in the
+    background"), the child's answer arrives later in the PARENT, and its next
+    turn answers it. A background shell's result, {source: "shell", exit, ...}
+    and ``<background-result kind="shell" ...>``, the same way (16 here,
+    2026-12-22). Or, with no metadata, an instruction to the model: 5 here,
+    all telling it that its reply hit the output token limit. Dropped, each
+    left the reply after it answering nothing.
+
+    A ``compaction`` row's ``summary`` is what the model went on from once its
+    history no longer fitted, as Claude's "This session is being continued"
+    is. One still being written has no summary worth keeping yet.
+    """
+    if mtype == "compaction":
+        if msg.get("status") != "completed":
+            return None
+        text, subtype, child = msg.get("summary"), "continuation", None
+    else:
+        meta = _opencode_dict(msg.get("metadata"))
+        text, child = msg.get("text"), meta.get("childID")
+        subtype = (
+            "task_notification"
+            if meta.get("source") in _OPENCODE_TASK_SOURCES
+            else "system_reminder"
+        )
     if not isinstance(text, str) or not text:
         return None
-    entry_meta = dict(_OPENCODE_SUBAGENT_RESULT)
-    child = meta.get("childID")
+    metadata = {"kind": "injected", "subtype": subtype}
     if isinstance(child, str) and child:
-        entry_meta["child_id"] = child
-    return TranscriptEntry("system", text, ts, entry_meta)
+        metadata["child_id"] = child
+    return TranscriptEntry("system", text, ts, metadata)
 
 
 def _opencode_v2_piece_entries(

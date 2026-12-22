@@ -2619,7 +2619,6 @@ class TestOpencodeV2:
                     "assistant",
                     {"content": [{"type": "text", "text": "it found three"}]},
                 ),
-                ("synthetic", {"text": "other", "metadata": {}}),
                 ("idle", {"outcome": "succeeded"}),
             ]
         )
@@ -2636,6 +2635,150 @@ class TestOpencodeV2:
             "child_id": "ses_child",
         }
         assert out[2].timestamp == _oc_iso(2000)
+
+    def _stored(self, tmp_path, messages, part_table, query="wombat"):
+        """*messages* as ses_1's entries, checked against the bulk search's."""
+        make_opencode_v2_db(
+            tmp_path, {"ses_1": {"messages": messages}}, part_table=part_table
+        )
+        session = Session(id="ses_1", provider="opencode")
+        h1, h2 = self._home(tmp_path)
+        with h1, h2:
+            entries = load_transcript(session).entries
+            (found,) = search_sessions([session], query, keep_entries=True)
+        assert found.entries == entries
+        return entries
+
+    @pytest.mark.parametrize("part_table", [False, True])
+    def test_a_failed_turn_says_why(self, tmp_path, part_table):
+        # The session has no reply, and without this did not say why. The
+        # phrase searched for is only in the error, so the raw scan sees it.
+        error = {
+            "type": "provider.limit",
+            "message": "The wombat allowance is used up.",
+            "status": 429,
+        }
+        closed = {"created": OC_T0 + 2000, "completed": OC_T0 + 2400}
+        entries = self._stored(
+            tmp_path,
+            [
+                ("user", {"text": "count them"}),
+                ("assistant", {"content": [], "error": error, "time": closed}),
+                # The idle row repeats the error, which is one failure.
+                ("idle", {"outcome": "failed", "error": error}),
+            ],
+            part_table,
+        )
+        assert [(e.role, e.text) for e in entries] == [
+            ("user", "count them"),
+            ("system", "The wombat allowance is used up."),
+        ]
+        assert entries[1].metadata == {
+            "kind": "error",
+            "is_error": True,
+            "type": "provider.limit",
+        }
+        assert entries[1].timestamp == _oc_iso(2400)
+        assert entry_matches_roles(entries[1], {"error"})
+
+    def test_an_error_follows_what_the_message_had_said(self, tmp_path):
+        said = [{"type": "text", "text": "counting"}]
+        entries = self._stored(
+            tmp_path,
+            [
+                ("assistant", {"content": [], "error": {"type": "wombat"}}, said),
+                ("assistant", {"content": said, "error": {"message": "stopped"}}),
+                ("assistant", {"content": said, "error": {}}),
+                ("assistant", {"content": said, "error": "not an object"}),
+            ],
+            part_table=True,
+        )
+        # With no message the type is all there is to say, and vice versa.
+        assert [e.text for e in entries] == [
+            "counting",
+            "wombat",
+            "counting",
+            "stopped",
+            "counting",
+            "counting",
+        ]
+        assert entries[3].metadata == {"kind": "error", "is_error": True}
+
+    def test_a_background_shells_result_and_a_nudge_are_kept(self, tmp_path):
+        result = (
+            '<background-result kind="shell" id="sh_1" state="completed" '
+            'command="frob --count">\nthree wombats\n</background-result>'
+        )
+        entries = self._stored(
+            tmp_path,
+            [
+                (
+                    "synthetic",
+                    {
+                        "text": result,
+                        "description": "frob --count",
+                        "metadata": {"source": "shell", "shellID": "sh_1", "exit": 0},
+                    },
+                ),
+                ("synthetic", {"text": "Break the work into smaller pieces."}),
+                ("synthetic", {"text": "", "metadata": {"source": "shell"}}),
+                ("synthetic", {"metadata": {"source": "shell"}}),
+            ],
+            part_table=True,
+        )
+        assert [(e.role, e.text, e.metadata) for e in entries] == [
+            (
+                "system",
+                result,
+                {"kind": "injected", "subtype": "task_notification"},
+            ),
+            (
+                "system",
+                "Break the work into smaller pieces.",
+                {"kind": "injected", "subtype": "system_reminder"},
+            ),
+        ]
+
+    def test_a_finished_compactions_summary_is_kept(self, tmp_path):
+        entries = self._stored(
+            tmp_path,
+            [
+                (
+                    "compaction",
+                    {"status": "running", "reason": "auto", "summary": "half a wo"},
+                ),
+                (
+                    "compaction",
+                    {
+                        "status": "completed",
+                        "reason": "auto",
+                        "summary": "Three wombats were counted.",
+                    },
+                ),
+            ],
+            part_table=True,
+        )
+        (entry,) = entries
+        assert (entry.role, entry.text) == ("system", "Three wombats were counted.")
+        assert entry.metadata == {"kind": "injected", "subtype": "continuation"}
+        assert entry.timestamp == _oc_iso(2000)
+
+    def test_skill_bodies_and_notices_are_not_what_anyone_said(self, tmp_path):
+        entries = self._stored(
+            tmp_path,
+            [
+                (
+                    "user",
+                    {
+                        "text": "count wombats",
+                        "skills": [{"name": "counting", "text": "SECRET-SKILL"}],
+                    },
+                ),
+                ("system", {"text": "SECRET-NOTICE: skills changed"}),
+            ],
+            part_table=True,
+        )
+        assert [e.text for e in entries] == ["count wombats"]
 
     @pytest.mark.parametrize(
         ("query", "expected"),

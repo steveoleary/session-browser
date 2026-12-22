@@ -662,7 +662,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="ROLE[,ROLE]",
         help="keep only entries with these roles (repeatable "
         "or comma-separated): user, assistant, tool, "
-        "system, or error (failed tool calls); kept "
+        "system, or error (failed tool calls, and an "
+        "OpenCode turn that ended in an error); kept "
         "entries carry their absolute indices, usable "
         "with --entries",
     )
