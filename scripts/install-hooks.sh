@@ -16,11 +16,16 @@
 # hook can regenerate that section without either installer erasing the other.
 # Installing those other sections is that tool's job, not this script's.
 #
-# Two hooks, because one cannot do both jobs:
+# Two guards, because one hook cannot do both jobs:
 #   pre-commit   scripts/hooks/leak-guard      staged file contents and paths
 #   commit-msg   scripts/hooks/leak-guard-msg  the prepared commit message
 # At pre-commit time git has not written a message yet, so the message check
 # has to be a hook of its own rather than more of the first one.
+#
+# And one update, in each hook that runs once main may have moved:
+#   post-commit, post-merge, post-rewrite      scripts/install-cli.sh --update
+# which brings the installed session-browser command up to main's last commit. It
+# does nothing on a clone that never ran scripts/install-cli.sh.
 #
 # Re-running is safe: the existing marked sections are replaced, everything
 # else in those files is left exactly as it was.
@@ -38,6 +43,9 @@ pre_begin='# --- BEGIN LEAK-GUARD (managed by scripts/install-hooks.sh) ---'
 pre_end='# --- END LEAK-GUARD ---'
 msg_begin='# --- BEGIN LEAK-GUARD-MSG (managed by scripts/install-hooks.sh) ---'
 msg_end='# --- END LEAK-GUARD-MSG ---'
+cli_begin='# --- BEGIN CLI-UPDATE (managed by scripts/install-hooks.sh) ---'
+cli_end='# --- END CLI-UPDATE ---'
+cli_hooks='post-commit post-merge post-rewrite'
 
 die() { printf 'install-hooks: %s\n' "$*" >&2; exit 1; }
 
@@ -72,13 +80,14 @@ pattern_count() { git config --get-all hooks.leakpattern 2>/dev/null | grep -c .
 
 # Lines in a hook that belong to something other than us: not one of OUR
 # sections, not the shebang, not blank. Reported so a re-run visibly leaves them
-# alone. Both markers are stripped whichever hook is being inspected, so the two
+# alone. Every marker is stripped whichever hook is being inspected, so our
 # sections never count each other as foreign.
 foreign_lines() {
   [ -f "$1" ] || { printf '0\n'; return; }
-  awk -v b1="$pre_begin" -v e1="$pre_end" -v b2="$msg_begin" -v e2="$msg_end" '
-    $0 == b1 || $0 == b2 { skip = 1; next }
-    $0 == e1 || $0 == e2 { skip = 0; next }
+  awk -v b1="$pre_begin" -v e1="$pre_end" -v b2="$msg_begin" -v e2="$msg_end" \
+      -v b3="$cli_begin" -v e3="$cli_end" '
+    $0 == b1 || $0 == b2 || $0 == b3 { skip = 1; next }
+    $0 == e1 || $0 == e2 || $0 == e3 { skip = 0; next }
     skip                 { next }
     /^#!/                { next }
     /^[[:space:]]*$/     { next }
@@ -128,6 +137,11 @@ fi'
 msg_body='if [ -x "$(git rev-parse --show-toplevel)/scripts/hooks/leak-guard-msg" ]; then
   "$(git rev-parse --show-toplevel)/scripts/hooks/leak-guard-msg" "$@" || exit 1
 fi'
+# Never a failure of the hook: git has already made the commit, and another
+# tool's section may follow this one.
+cli_body='if [ -x "$(git rev-parse --show-toplevel)/scripts/install-cli.sh" ]; then
+  "$(git rev-parse --show-toplevel)/scripts/install-cli.sh" --update || :
+fi'
 
 if [ -n "$add_pattern" ]; then
   git config --add hooks.leakpattern "$add_pattern" \
@@ -158,23 +172,26 @@ if [ "$mode" = "check" ]; then
   # Name the directory every line below is about. Without it, a report that
   # disagrees with the hook you are looking at gives you no way to tell which
   # of you is reading the wrong file.
-  printf '%-11s %s\n' "hook path" "${hooks_dir#"$top"/}"
+  printf '%-12s %s\n' "hook path" "${hooks_dir#"$top"/}"
   report_hook() {
     if [ -f "$1" ] && grep -qF "$2" "$1"; then
-      printf '%-11s %s section installed\n' "$3" "$4"
+      printf '%-12s %s section installed\n' "$3" "$4"
     else
-      printf '%-11s %s NOT installed — run scripts/install-hooks.sh\n' "$3" "$4"
+      printf '%-12s %s NOT installed — run scripts/install-hooks.sh\n' "$3" "$4"
       status=1
     fi
     if [ "$(foreign_lines "$1")" -gt 0 ]; then
-      printf '%-11s other sections present and preserved\n' "$3"
+      printf '%-12s other sections present and preserved\n' "$3"
     fi
   }
   report_hook "$pre_hook" "$pre_begin" "pre-commit" "leak-guard"
   report_hook "$msg_hook" "$msg_begin" "commit-msg" "leak-guard-msg"
+  for name in $cli_hooks; do
+    report_hook "$hooks_dir/$name" "$cli_begin" "$name" "cli-update"
+  done
   n="$(pattern_count)"
-  printf '%-11s %s configured in this clone\n' "patterns" "${n:-0}"
-  [ "${n:-0}" -gt 0 ] || printf '%-11s none — the guards will pass everything until you add some\n' "patterns"
+  printf '%-12s %s configured in this clone\n' "patterns" "${n:-0}"
+  [ "${n:-0}" -gt 0 ] || printf '%-12s none — the guards will pass everything until you add some\n' "patterns"
   exit "$status"
 fi
 
@@ -182,13 +199,20 @@ mkdir -p "$hooks_dir"
 
 install_section "$pre_hook" "$pre_begin" "$pre_end" "$pre_body"
 install_section "$msg_hook" "$msg_begin" "$msg_end" "$msg_body"
+for name in $cli_hooks; do
+  install_section "$hooks_dir/$name" "$cli_begin" "$cli_end" "$cli_body"
+done
 chmod +x "$guard" "$msg_guard"
 
 printf 'Installed leak-guard into %s\n' "$pre_hook"
 printf 'Installed leak-guard-msg into %s\n' "$msg_hook"
-if [ "$(foreign_lines "$pre_hook")" -gt 0 ] || [ "$(foreign_lines "$msg_hook")" -gt 0 ]; then
-  printf 'Preserved the other sections already in those hooks.\n'
-fi
+printf 'Installed cli-update into %s\n' "$cli_hooks"
+for name in pre-commit commit-msg $cli_hooks; do
+  if [ "$(foreign_lines "$hooks_dir/$name")" -gt 0 ]; then
+    printf 'Preserved the other sections already in those hooks.\n'
+    break
+  fi
+done
 
 n="$(pattern_count)"
 if [ "${n:-0}" -eq 0 ]; then

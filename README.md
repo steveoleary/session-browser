@@ -99,7 +99,10 @@ uv tool install --editable .
 session-browser
 ```
 
-The editable install always runs the code in your checkout.
+The editable install always runs the code in your checkout. If agents use the
+command while you work on that checkout, run `scripts/install-hooks.sh` and
+`scripts/install-cli.sh` instead: the command then runs the last commit on `main`,
+and a half-finished edit cannot break it for them. `scripts/dev` runs the checkout.
 
 ## See it in action
 

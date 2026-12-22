@@ -234,7 +234,7 @@ def test_installer_follows_core_hookspath_and_preserves_other_sections(
     assert checked.returncode == 0, checked.stderr
 
     # --check names the directory it inspected, so a disagreement is settleable.
-    assert "hook path   hooks-elsewhere" in checked.stdout
+    assert "hook path    hooks-elsewhere" in checked.stdout
     assert "other sections present and preserved" in checked.stdout
 
     refreshed = pre_commit.read_text()

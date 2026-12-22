@@ -179,7 +179,9 @@ read, plus a hash of the parser's own source (`transcript.py`, `discovery.py`,
 constant to bump and none to forget, and the cost is yours to expect: **edit
 any of those five files and the next search parses the whole history again**,
 once. On the author's corpus that is about five seconds. Time a change on its
-second run, not its first.
+second run, not its first. The installed command pays it once per commit on
+main that touches one of them, not once per edit: it does not run this checkout
+(see *The `session-browser` command*, below).
 
 `scan_memo.py` is the same idea for discovery: what `_claude_session`,
 `_pi_session` and `_grok_session` read off each transcript's head and tail is remembered in
@@ -216,9 +218,10 @@ ways, every session's cached entries against a fresh parse, and each query you
 give it cached, and deferred as a limited search defers it, against stateless.
 It builds its caches in a temporary directory,
 so it never touches the real ones; run it after changing a parser, a scanner or
-either cache. To try a change by hand without disturbing your real cache, point
-`XDG_CACHE_HOME` at a scratch directory first -- the editable install means
-`session-browser` is already running your working tree.
+either cache. To try a change by hand, use `scripts/dev`, which gives this
+checkout a cache of its own. Two parser versions must not share one: storing a
+parse removes every other version's, so a search with either would throw away
+what the other had cached, and both would parse the whole history every time.
 
 **Each workload in the perf gate comes in up to three states**, because they
 are three amounts of work: its plain name is the steady state (everything
@@ -414,20 +417,38 @@ before/after, and is the only reliable way to: the editable install's import
 hook outranks `PYTHONPATH`, so a hand-rolled "baseline" run imports this
 checkout and agrees with itself.
 
-## Local `session-browser` command
+## The `session-browser` command
 
-The command must run the current checkout, never a snapshot copied into `uv`'s
-tool environment — so install it editable from the repository root, and never
-as a plain `uv tool install .`, which does not pick up later source changes:
+Every agent on this machine calls `session-browser`, so it must not run the
+working tree. It used to: installed editable from this checkout, it died with a
+SyntaxError for everybody while one file sat in a conflicted merge, and four
+agents reading old sessions at the time lost their runs to it.
 
 ```bash
-uv tool install --force --editable .
+scripts/install-cli.sh          # install, or repair and bring up to date
+scripts/install-cli.sh --check  # what the command runs now; changes nothing
+scripts/dev search "a phrase"   # run THIS checkout, uncommitted edits included
 ```
 
-Verify application changes through `session-browser` itself. If it does not
-reflect the checkout, rerun the above and restart any running TUI.
+The command runs a copy, a clone that only ever holds commits of `main`, in
+`~/.local/share/session-browser/main`. The git hooks below move it whenever
+`main` moves, so **a commit on `main` is what publishes a change** to every agent
+here, and nothing short of one does. A commit whose code does not import is
+refused, with the error, and the command stays on the commit before it.
 
-## Git hooks: the leak guard
+- Verify an uncommitted change with `scripts/dev`, never with `session-browser`,
+  which is still running the last commit. Once it is on `main`, verify it there.
+- Restart a running TUI to see a new commit.
+- Do not install this checkout editable (`uv tool install --editable .`) or as a
+  snapshot (`uv tool install .`): the first brings the breakage back, the second
+  silently never updates. `--check` tells either from the real thing, and runs at
+  the start of a Claude Code session here.
+- Do not edit in the copy. Its files are read-only because the next commit
+  replaces them. A traceback that names it is telling you about `main`.
+- `git reset` and `git branch -f` run no hook, so after moving `main` with one,
+  run `scripts/install-cli.sh`.
+
+## Git hooks: the leak guard, and the installed command
 
 Install once per clone — git does not clone hooks:
 
@@ -436,15 +457,14 @@ scripts/install-hooks.sh          # install / refresh
 scripts/install-hooks.sh --check  # status, changes nothing
 ```
 
-Two hooks, because at `pre-commit` time git has not written a message yet and
-no amount of code there could ever see one:
-
-| hook | script | what it reads |
+| hook | script | what it does |
 | --- | --- | --- |
-| `pre-commit` | `scripts/hooks/leak-guard` | staged file contents and staged paths |
-| `commit-msg` | `scripts/hooks/leak-guard-msg` | the prepared commit message |
+| `pre-commit` | `scripts/hooks/leak-guard` | reads staged file contents and staged paths |
+| `commit-msg` | `scripts/hooks/leak-guard-msg` | reads the prepared commit message |
+| `post-commit`, `post-merge`, `post-rewrite` | `scripts/install-cli.sh --update` | moves the installed command to `main`'s last commit, if this clone installed one |
 
-Each refuses a commit carrying text this clone has been told not to publish,
+The guard is two hooks because at `pre-commit` time git has not written a message
+yet and no amount of code there could ever see one. Each refuses a commit carrying text this clone has been told not to publish,
 reporting `file:line` or the line within the message. The message guard reads
 everything above the scissors line **including `#` comment lines**, since git
 strips those only under some cleanup modes and `git commit -m`/`-F` record them
@@ -517,8 +537,8 @@ script's job.** The installer owns only the text between its own markers; it
 rewrites that and copies everything else in the file through untouched, so a
 tool managing its own marked section of the same hook can regenerate that
 section without either installer erasing the other. `--check` says
-`other sections present and preserved` when it sees any, and reports both
-project hooks separately alongside how many patterns this clone has.
+`other sections present and preserved` when it sees any, and reports each
+project hook separately alongside how many patterns this clone has.
 
 **Do not repoint `core.hooksPath` by hand.** Only one directory is ever active,
 so doing that silently takes the guards out of the path git uses — without
