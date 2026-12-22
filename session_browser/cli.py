@@ -1369,6 +1369,9 @@ class _Anchor:
     # For SESSION:ENTRY, the entry's index and whether any entry follows it.
     entry: int | None = None
     goes_on: bool = False
+    # The entries on the far side of the window from it, itself included,
+    # for `messages`: what was said there is no answer in another file either.
+    beyond: tuple[TranscriptEntry, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1512,7 +1515,7 @@ def _resolve_bounds(
     if after:
         anchor = _bound_anchor(sessions, after, "--after", "--since")
         lows.append((anchor.time, f"--after {after}"))
-        if anchor.goes_on:
+        if anchor.goes_on or (by_message and anchor.entry is not None):
             after_entry = anchor
         else:
             leave_out.append(anchor.session)
@@ -1607,7 +1610,8 @@ def _entry_anchor(session: Session, entry: int, flag: str) -> _Anchor:
             f"{flag} {name} goes by the session's last activity instead",
             code="invalid_filter",
         )
-    return _Anchor(session, ts, entry, goes_on=entry + 1 < total)
+    beyond = entries[: entry + 1] if flag == "--after" else entries[entry:]
+    return _Anchor(session, ts, entry, entry + 1 < total, tuple(beyond))
 
 
 def _reads_as_date(value: str) -> bool:
@@ -3441,8 +3445,21 @@ def _messages_in(
     skipped = []
     untimed = unplaced = copies = 0
     first: dict[tuple, Session] = {}
-    # An anchor that is left out still said what it said: a copy of it in the
-    # session that went on from there is not that session's.
+
+    def said_first(s: Session, conversation: tuple, entry: TranscriptEntry) -> Session:
+        among = None if entry.role == "user" else conversation
+        return first.setdefault((among, entry.role, entry.timestamp, entry.text), s)
+
+    # What an anchor starts after, or stops before, is not said again by
+    # another file that has it at the same time, whether the filters keep the
+    # anchor's own or not, and whichever of the two said it first.
+    for anchor in (bounds.after_entry, bounds.before_entry):
+        if anchor is not None:
+            conversation = _first_file(anchor.session, resumed)
+            for entry in anchor.beyond:
+                if _parse_ts(entry.timestamp) is not None:
+                    said_first(anchor.session, conversation, entry)
+    # Nor is that of a session left out whole.
     left_out = {id(s) for s in bounds.leave_out}
     cache_entries(sessions)
     for s in sorted([*sessions, *bounds.leave_out], key=_said_it_first):
@@ -3459,11 +3476,7 @@ def _messages_in(
             if not entry_matches_roles(entry, roles):
                 continue
             said = _parse_ts(entry.timestamp)
-            owner = s
-            if said is not None:
-                among = None if entry.role == "user" else conversation
-                key = (among, entry.role, entry.timestamp, entry.text)
-                owner = first.setdefault(key, s)
+            owner = s if said is None else said_first(s, conversation, entry)
             if id(s) in left_out:
                 continue
             when = said or _session_time(s)

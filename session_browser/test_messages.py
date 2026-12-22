@@ -212,8 +212,8 @@ class TestCopies:
     def resumed(self, cli):
         """``new`` goes on from ``old`` in a file that starts with its copy."""
         said = [("user", "05T10:00", "one"), ("user", "05T11:00", "two")]
-        old = cli.add("old", said)
-        new = cli.add("new", [*said, ("user", "05T12:00", "three")])
+        old = cli.add("old", said, cwd="/old")
+        new = cli.add("new", [*said, ("user", "05T12:00", "three")], cwd="/new")
         old.continued_in, new.continued_from = new.id, old.id
         cli.sessions.reverse()
         return cli
@@ -235,8 +235,7 @@ class TestCopies:
         assert self.places(resumed())[1:] == ["old two", "old one"]
 
     def test_the_copy_answers_when_the_first_is_filtered_out(self, resumed):
-        resumed.sessions[-1].cwd = "/elsewhere"
-        assert self.places(resumed("--cwd", "/p")) == [
+        assert self.places(resumed("--cwd", "/new")) == [
             "new three",
             "new two",
             "new one",
@@ -251,6 +250,16 @@ class TestCopies:
             (("--before", "old"), []),
             (("--before", "old:1"), ["old one"]),
             (("--around", "old"), ["new three"]),
+            # The same when the filters leave the anchor's session out, and
+            # what is on the near side of it is then the copy's to give.
+            (("--after", "old", "--cwd", "/new"), ["new three"]),
+            (("--after", "old:1", "--cwd", "/new"), ["new three"]),
+            (("--after", "old:0", "--cwd", "/new"), ["new three", "new two"]),
+            (("--before", "old:1", "--cwd", "/new"), ["new one"]),
+            # And when the anchor is the copy.
+            (("--after", "new:1"), ["new three"]),
+            (("--after", "new:2"), []),
+            (("--before", "new:1"), ["old one"]),
         ],
     )
     def test_an_anchors_own_words_do_not_come_back_as_a_copy(
@@ -259,6 +268,16 @@ class TestCopies:
         """They share the anchor's time, so the window alone would let in the
         copy of the very message it starts after."""
         assert self.places(resumed(*argv)) == expected
+
+    def test_nor_when_the_anchor_is_the_last_of_a_copy(self, resumed):
+        """Resumed, and nothing said since: the anchor's session has nothing
+        after it, but the file it copied has the same words at that time."""
+        _write(
+            resumed.path / "claude-new.jsonl",
+            [("user", "05T10:00", "one"), ("user", "05T11:00", "two")],
+        )
+        assert self.places(resumed("--after", "new:1")) == []
+        assert self.places(resumed("--after", "new:0")) == ["old two"]
 
     def test_a_person_said_it_before_a_subagent_did(self, cli):
         said = [("user", "05T10:00", "review the wombat")]
