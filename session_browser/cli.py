@@ -4412,8 +4412,10 @@ def cmd_stats(args) -> int:
             provider_last[s.provider] = ts
         try:
             day = ts.astimezone().date()
-        except OverflowError:
-            continue  # 0001-01-01, a common zero time: outside any window
+        except (OverflowError, OSError):
+            # 0001-01-01, a common zero time: outside any window. Windows
+            # cannot say the local day of anything before 1970.
+            continue
         if start <= day <= today:
             counts[(day - start).days] += 1
 
