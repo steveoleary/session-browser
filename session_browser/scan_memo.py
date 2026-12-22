@@ -58,6 +58,10 @@ def signature(path: str, *more: str) -> list[int] | None:
     Taken before the file is read, like an entry cache fingerprint: a
     transcript appended to during the scan is then remembered under its older
     state, which is never asked for again.
+
+    Asked of the file, never of a directory listing. ``DirEntry.stat()`` is
+    free on Windows because it repeats what the listing said, and for a file
+    that is open that can be hours old: 0 bytes for one that held 5,100.
     """
     try:
         st = os.stat(path)
