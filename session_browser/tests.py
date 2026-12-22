@@ -2602,6 +2602,58 @@ class TestDiscoverAll:
         assert discover_all(providers=["nope"]) == []
         assert calls == []
 
+    @pytest.mark.parametrize("stamp", [1780653720, ["2026"], {"at": 1}, None])
+    def test_a_time_that_is_not_text_does_not_stop_the_listing(
+        self, tmp_path, monkeypatch, stamp
+    ):
+        """One such record in one transcript, and the sort over every session
+        there is compared a string with a number."""
+        prompt = {"role": "user", "content": "hello"}
+        files = {
+            ".claude/projects/-p/odd.jsonl": [
+                {"type": "user", "message": prompt, "timestamp": stamp}
+            ],
+            ".claude/projects/-p/tail.jsonl": [
+                {
+                    "type": "user",
+                    "message": prompt,
+                    "timestamp": "2026-06-05T10:00:00Z",
+                },
+                {
+                    "type": "assistant",
+                    "message": {"content": "hi"},
+                    "timestamp": stamp,
+                },
+            ],
+            ".codex/sessions/2026/06/05/rollout-2026-06-05T10-00-00-odd.jsonl": [
+                {
+                    "type": "session_meta",
+                    "timestamp": stamp,
+                    "payload": {"id": "odd", "cwd": "/p"},
+                }
+            ],
+            ".pi/agent/sessions/--p--/odd.jsonl": [
+                {"type": "session", "id": "odd", "cwd": "/p", "timestamp": stamp},
+                {"type": "message", "timestamp": stamp, "message": prompt},
+            ],
+        }
+        for name, records in files.items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
+        monkeypatch.setattr("session_browser.discovery.Path.home", lambda: tmp_path)
+        found = {(s.provider, s.id): s for s in discover_all()}
+        assert set(found) == {
+            ("claude", "odd"),
+            ("claude", "tail"),
+            ("codex", "odd"),
+            ("pi", "odd"),
+        }
+        assert all(type(s.updated_at) is str for s in found.values())
+        assert all(type(s.created_at) is str for s in found.values())
+        # The turn before it still says when the session was last active.
+        assert found["claude", "tail"].updated_at == "2026-06-05T10:00:00Z"
+
     def test_one_failing_scanner_does_not_break_the_rest(self, monkeypatch):
         from session_browser import discovery
 

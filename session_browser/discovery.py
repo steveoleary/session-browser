@@ -425,7 +425,7 @@ def _claude_session(
                 content = msg.get("content", "")
                 cwd = obj.get("cwd", "")
                 branch = obj.get("gitBranch", "")
-                created_at = obj.get("timestamp", "")
+                created_at = _str(obj.get("timestamp"))
                 has_turn = True
                 if isinstance(content, str):
                     summary, bare = _claude_summary(content)
@@ -1109,7 +1109,7 @@ def _codex_session_from_file(f: Path) -> Session | None:
     git = payload.get("git", {})
     branch = git.get("branch", "")
     origin_url = git.get("repository_url", "")
-    ts = payload.get("timestamp", obj.get("timestamp", ""))
+    ts = _str(payload.get("timestamp", obj.get("timestamp")))
     if "subagent_history_start_ordinal" in payload:
         # A child whose rollout opens with its spawner's history: the
         # first user message in the file is the ROOT's prompt, not
@@ -1700,7 +1700,7 @@ def _pi_session(f: Path) -> Session:
             if otype == "session":
                 session_id = obj.get("id", "") or session_id
                 cwd = obj.get("cwd", "") or cwd
-                created_at = obj.get("timestamp", "") or created_at
+                created_at = _str(obj.get("timestamp")) or created_at
             elif otype == "model_change" and model is None:
                 # Line 2 of a Pi session, above the first user turn
                 # this scan stops at, so it costs no extra read.
@@ -2267,7 +2267,9 @@ def _last_activity_iso(
                 if ending is None:
                     return found
                 continue
-            ts = obj.get("timestamp")
+            # A time that is no string is no time: put on a session, it would
+            # stop discover_all sorting, and so every session listing at all.
+            ts = _str(obj.get("timestamp"))
             if ts and _is_turn(obj, provider):
                 found = ts
                 if ending is None:
