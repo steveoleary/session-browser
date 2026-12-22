@@ -4822,9 +4822,20 @@ def _codex_structured_output(output) -> str:
 #                       code N\n...', sometimes behind a 'Command: ...' line
 # One command per output, so the output's exit code is the command's and a
 # boolean on it is accurate. Code-mode scripts are different -- many commands
-# per output, which only ever says "Script completed" -- and are covered by
-# their CommandExecution items instead. No rollout sampled carries both.
-_CODEX_EXIT_HEADS = ('{"output":', "Exit code: ", "Chunk ID: ", "Command: ")
+# per output, which says "Script completed" whatever they exited with -- and
+# are covered by their CommandExecution items instead. A script can also fail
+# as a whole, and its output then says so (2026-12-22): over an error in the
+# JavaScript, or a tool that would not run, or on Windows, where shell_command
+# throws, over a command that exits non-zero:
+#   'Script failed\nWall time ...\nOutput:\nScript error:\nExit code: N\n...'
+_CODEX_EXIT_HEADS = (
+    '{"output":',
+    "Exit code: ",
+    "Chunk ID: ",
+    "Command: ",
+    "Script failed\n",
+)
+_CODEX_SCRIPT_ERROR = "\nScript error:\nExit code: "
 _CODEX_EXIT_INT = re.compile(r"-?\d+")
 _CODEX_EXIT_JSON = re.compile(r'"exit_code"\s*:\s*')
 _CODEX_EXITED = "\nProcess exited with code "
@@ -4835,7 +4846,8 @@ _CODEX_EXIT_HEADER_MAX = 4096
 
 def _codex_exit_metadata(output: str) -> dict:
     """Metadata for a single-command tool output: its exit code, and
-    ``is_error`` when that is non-zero, as Claude marks a failed tool.
+    ``is_error`` when that is non-zero, as Claude marks a failed tool. A
+    code-mode script that failed is an error with a code or without.
 
     str.find and an anchored match rather than a regex search over the
     header: timed at under half the cost, on a path every older shell output
@@ -4849,6 +4861,13 @@ def _codex_exit_metadata(output: str) -> dict:
         at = m.end() if m is not None else -1
     elif output[0] == "E":  # "Exit code: N", the one shape that leads with it
         at = 11
+    elif output[0] == "S":
+        meta = {"kind": "output", "is_error": True}
+        at = output.find(_CODEX_SCRIPT_ERROR)
+        m = _CODEX_EXIT_INT.match(output, at + 26) if at >= 0 else None
+        if m is not None:
+            meta["exit_code"] = int(m.group())
+        return meta
     else:
         end = output.find("\nOutput:", 0, _CODEX_EXIT_HEADER_MAX)
         at = output.find(_CODEX_EXITED, 0, end if end >= 0 else _CODEX_EXIT_HEADER_MAX)

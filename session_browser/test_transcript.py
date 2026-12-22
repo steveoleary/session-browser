@@ -995,6 +995,20 @@ class TestCodexCommandFailures:
                 ),
                 {"kind": "output", "exit_code": 1, "is_error": True},
             ),
+            (
+                # Code mode, when it is the script that failed: here over a
+                # command, as every non-zero exit does it on Windows.
+                (
+                    "Script failed\nWall time 0.4 seconds\nOutput:\nScript error:\n"
+                    "Exit code: 3\nWall time: 0.3 seconds\nOutput:\nboom"
+                ),
+                {"kind": "output", "exit_code": 3, "is_error": True},
+            ),
+            (
+                "Script failed\nWall time 0 seconds\nOutput:\nScript error:\nno such x",
+                {"kind": "output", "is_error": True},
+            ),
+            ("Script completed\nOutput:\nExit code: 3", {"kind": "output"}),
             ("plain file contents", {"kind": "output"}),
         ],
     )
