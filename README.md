@@ -351,17 +351,15 @@ and there is no telling what it has open; exit it and try again.
 
 ## Development
 
+`scripts/gate` runs all that CI does, side by side, in about a minute (on Windows
+from Git Bash). One part at a time it is:
+
 ```bash
 uv sync
 uv run pytest session_browser/ -q -n 6 --dist loadgroup
 uv run ruff check .
 uv run ruff format --check .
-```
-
-The committed regression fixtures in `docs/fixtures/` can be checked with:
-
-```bash
-uv run python -m session_browser.case_runner run
+uv run python -m session_browser.case_runner run  # the fixtures in docs/fixtures/
 ```
 
 ## License
