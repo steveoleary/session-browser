@@ -60,3 +60,29 @@ jobs:
         run: uv run python -m pytest session_browser/ -q -rs
       - name: Committed regression fixtures
         run: uv run python -m session_browser.case_runner run
+
+  windows:
+    # The Windows port was written without a Windows machine: its paths, locale
+    # and command lines are tried on every platform, and only this job runs the
+    # rest -- the real process table, clipboard, consoles and file locks. One
+    # Python is enough, since what differs here is the platform; 3.14 is the
+    # one the port was written on.
+    #
+    # The perf gate runs too, less what is a number of Windows' own: how often
+    # ripgrep is started, since a command line is an eighth as long, and the
+    # loop opcode budgets, which count the standard library's Windows modules.
+    name: test (windows, 3.14)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.14"
+      # As above: a machine without it checks less.
+      - name: Install ripgrep
+        run: choco install ripgrep --yes --no-progress
+      - run: uv sync --locked
+      - name: Test suite
+        run: uv run python -m pytest session_browser/ -q -rs
+      - name: Committed regression fixtures
+        run: uv run python -m session_browser.case_runner run
