@@ -311,8 +311,9 @@ class _Call:
         return self._answer(*args)
 
 
-_LOADERS = ("_kernel32", "_ntdll", "_shell32")
+_LOADERS = ("_kernel32", "_ntdll", "_shell32", "_restart_manager")
 _SNAPSHOT = 9999
+_RESTART_SESSION = 9998
 
 
 class FakeWindows:
@@ -327,6 +328,9 @@ class FakeWindows:
         self.error = 0
         self.walk_ends_with = 18  # ERROR_NO_MORE_FILES
         self.no_command_lines = False
+        self.no_restart_manager = False
+        self.held = {}  # path -> the pids that have it open
+        self.asked = []  # how many files each question was about
         self.open_handles = set()
         self.dlls = {}
         # Loaded once per process, so each fake gets a loader of its own.
@@ -418,7 +422,35 @@ class _FakeDll:
             out._obj.value = world.processes[handle].get("32-bit", 0)
             return 1
 
+        def start_session(session, flags, key):
+            if world.no_restart_manager:
+                return 5  # ERROR_ACCESS_DENIED
+            world.open_handles.add(_RESTART_SESSION)
+            session._obj.value = _RESTART_SESSION
+            return 0
+
+        def register(session, count, names, *rest):
+            world.registered = list(names[:count])
+            world.asked.append(count)
+            return 0
+
+        def holders(session, needed, count, found, why):
+            pids = sorted({p for f in world.registered for p in world.held.get(f, ())})
+            needed._obj.value = len(pids)
+            if len(pids) > count._obj.value:
+                return 234  # ERROR_MORE_DATA
+            count._obj.value = len(pids)
+            for n, pid in enumerate(pids):
+                found[n].dwProcessId = pid
+            return 0
+
         self._answers = {
+            "RmStartSession": start_session,
+            "RmRegisterResources": register,
+            "RmGetList": holders,
+            "RmEndSession": lambda session: (
+                world.open_handles.discard(session.value) or 0
+            ),
             "OpenProcess": world.open_process,
             "CloseHandle": lambda handle: world.open_handles.discard(handle) or 1,
             "GetExitCodeProcess": exit_code,
@@ -560,6 +592,7 @@ def test_the_structures_are_laid_out_as_windows_has_them():
     assert entry.szExeFile.offset == 44
     assert ctypes.sizeof(windows._UnicodeString) == 16
     assert windows._UnicodeString.Buffer.offset == 8
+    assert ctypes.sizeof(windows._HoldingProcess) == 668
     assert ctypes.sizeof(windows._BasicInformation) == 48
     assert windows._BasicInformation.PebBaseAddress.offset == 8
 
@@ -606,8 +639,40 @@ class TestLiveOnWindows:
         self._add(world, 12, "explorer.exe", "explorer.exe cx-2")
         sessions = [self._session("cx-1"), self._session("cx-2")]
         fill_live(sessions)
-        # cx-2 may be what a codex holds that names nothing. None says so.
+        # cx-2 may be open in a codex all the same. None says so.
         assert [s.live for s in sessions] == [True, None]
+
+    def test_a_codex_session_is_live_when_a_codex_has_its_rollout_open(self, world):
+        # Codex runs its sessions in a daemon, whose arguments name none.
+        self._add(world, 8, "codex.exe", "codex.exe app-server --listen unix://")
+        paths = [str(world.folder / f"rollout-{n}.jsonl") for n in range(40)]
+        for n, path in enumerate(paths):
+            Path(path).touch()
+            os.utime(path, (n, n))
+        world.held = {paths[39]: {8}, paths[2]: {8, 999}, paths[5]: {999}}
+        sessions = [
+            self._session(f"cx-{n}", content_path=p) for n, p in enumerate(paths)
+        ]
+        fill_live(sessions)
+        assert [s.id for s in sessions if s.live] == ["cx-2", "cx-39"]
+        # One that some other program has open is nobody's session.
+        assert {s.live for s in sessions} == {True, None}
+
+    def test_a_codex_with_nothing_open_costs_one_question(self, world):
+        self._add(world, 8, "codex.exe", "codex.exe app-server --listen unix://")
+        fill_live([self._session(f"cx-{n}", content_path=f"r{n}") for n in range(90)])
+        assert world.asked == [90]
+
+    def test_more_programs_may_have_a_file_open_than_there_was_room_for(self, world):
+        world.held = {"r": set(range(100, 140))}
+        assert windows.open_files(["r"], {139}) == {"r"}
+
+    def test_a_restart_manager_that_will_not_say_marks_nothing(self, world):
+        self._add(world, 8, "codex.exe", "codex.exe app-server --listen unix://")
+        world.no_restart_manager = True
+        s = self._session("cx-1", content_path="r")
+        fill_live([s])
+        assert s.live is None
 
     def test_a_transcript_is_named_whatever_its_case_and_slashes(
         self, world, monkeypatch
@@ -705,6 +770,31 @@ def test_a_real_process_says_what_it_runs_and_where(tmp_path):
         child.kill()
         child.wait()
     assert child.pid not in dict(windows.processes({name}))
+
+
+@windows_only
+def test_a_real_open_file_is_traced_to_the_process_that_has_it(tmp_path):
+    held, free = tmp_path / "held … .jsonl", tmp_path / "free.jsonl"
+    free.touch()
+    hold = (
+        "import sys; fh = open(sys.argv[1], 'a'); print('ready', flush=True); input()"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", hold, held],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert child.stdout.readline().strip() == b"ready"
+        # A venv's python.exe runs the real one as a child of its own.
+        holders = windows._holders([str(held)])
+        assert holders
+        paths = [str(free), str(tmp_path / "missing.jsonl"), str(held)]
+        assert windows.open_files(paths, holders) == {str(held)}
+        assert windows.open_files(paths, {os.getpid()}) == set()
+    finally:
+        child.communicate(b"\n")
+    assert windows._holders([str(held)]) == set()
 
 
 # -- SQLite and ripgrep -------------------------------------------------------

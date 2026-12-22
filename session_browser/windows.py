@@ -1,4 +1,5 @@
-"""What this package asks of Windows itself: processes, and the clipboard.
+"""What this package asks of Windows itself: processes, the files they have
+open, and the clipboard.
 
 macOS and Linux answer the same questions with signal 0, ``sysctl``, ``/proc``,
 ``lsof`` and ``pbcopy``. None of those exist on Windows, and the first of them
@@ -26,12 +27,13 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import re
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from ctypes import POINTER, byref, c_int32, c_size_t, c_uint16, c_uint32, c_void_p
 from functools import lru_cache
 
 _ACCESS_DENIED = 5
 _NO_MORE_FILES = 18
+_MORE_DATA = 234
 _STILL_ACTIVE = 259
 _SNAP_PROCESSES = 0x2
 _INVALID_HANDLE = c_void_p(-1).value
@@ -105,6 +107,21 @@ _PEB_PARAMETERS = 0x20
 _PARAMETERS_CURRENT_DIRECTORY = 0x38
 
 
+class _HoldingProcess(ctypes.Structure):
+    """RM_PROCESS_INFO, of which only the pid is read."""
+
+    _fields_ = (
+        ("dwProcessId", c_uint32),
+        ("ProcessStartTime", c_uint32 * 2),
+        ("strAppName", c_uint16 * 256),
+        ("strServiceShortName", c_uint16 * 64),
+        ("ApplicationType", c_int32),
+        ("AppStatus", c_uint32),
+        ("TSSessionId", c_uint32),
+        ("bRestartable", c_int32),
+    )
+
+
 def _declare(dll, name: str, restype, *argtypes) -> None:
     function = getattr(dll, name)
     function.argtypes = argtypes
@@ -168,6 +185,43 @@ def _shell32():
         ctypes.c_wchar_p,
         POINTER(c_int32),
     )
+    return dll
+
+
+@lru_cache(maxsize=1)
+def _restart_manager():
+    dll = ctypes.WinDLL("rstrtmgr")
+    _declare(
+        dll,
+        "RmStartSession",
+        c_uint32,
+        POINTER(c_uint32),
+        c_uint32,
+        ctypes.c_wchar_p,
+    )
+    _declare(
+        dll,
+        "RmRegisterResources",
+        c_uint32,
+        c_uint32,
+        c_uint32,
+        POINTER(ctypes.c_wchar_p),
+        c_uint32,
+        c_void_p,
+        c_uint32,
+        c_void_p,
+    )
+    _declare(
+        dll,
+        "RmGetList",
+        c_uint32,
+        c_uint32,
+        POINTER(c_uint32),
+        POINTER(c_uint32),
+        POINTER(_HoldingProcess),
+        POINTER(c_uint32),
+    )
+    _declare(dll, "RmEndSession", c_uint32, c_uint32)
     return dll
 
 
@@ -355,6 +409,59 @@ def _read(handle: int, base: int | None, offset: int, kind):
         handle, base + offset, byref(value), ctypes.sizeof(value), byref(got)
     )
     return value if ok and got.value == ctypes.sizeof(value) else None
+
+
+# -- Open files ---------------------------------------------------------------
+
+
+def open_files(paths: Sequence[str], pids: Collection[int]) -> set[str]:
+    """Which of *paths* one of *pids* has open. Raises OSError if unsaid.
+
+    What lsof is asked elsewhere, the other way round: no call lists a
+    process's files, but the Restart Manager, which installers ask what is in
+    their way, says who has any of a list of files open. It only looks.
+
+    So the whole list is one question, and only a yes is narrowed down. Give
+    the likeliest paths first. A yes costs about 20 ms and a no 4, plus 0.1 a
+    file (measured 2026-12-22), which is why a short list is asked one by one
+    and a long one is not cut in half.
+    """
+    if not paths or _holders(paths).isdisjoint(pids):
+        return set()
+    if len(paths) <= 8:
+        return {p for p in paths if not _holders([p]).isdisjoint(pids)}
+    cut = max(8, len(paths) // 4)
+    return open_files(paths[:cut], pids) | open_files(paths[cut:], pids)
+
+
+def _holders(paths: Sequence[str]) -> set[int]:
+    """The pids that have any of *paths* open."""
+    manager = _restart_manager()
+
+    def ask(name: str, *arguments) -> None:
+        if error := getattr(manager, name)(*arguments):
+            raise OSError(f"{name} failed with {error}")
+
+    session = c_uint32()
+    ask("RmStartSession", byref(session), 0, ctypes.create_unicode_buffer(33))
+    try:
+        names = (ctypes.c_wchar_p * len(paths))(*paths)
+        ask("RmRegisterResources", session, len(paths), names, 0, None, 0, None)
+        room = 16
+        for _ in range(4):  # once, unless more processes than that have one
+            needed, count, why = c_uint32(), c_uint32(room), c_uint32()
+            found = (_HoldingProcess * room)()
+            error = manager.RmGetList(
+                session, byref(needed), byref(count), found, byref(why)
+            )
+            if error == 0:
+                return {holder.dwProcessId for holder in found[: count.value]}
+            if error != _MORE_DATA:
+                break
+            room = needed.value + 8
+        raise OSError(f"RmGetList failed with {error}")
+    finally:
+        manager.RmEndSession(session)
 
 
 # -- Clipboard ----------------------------------------------------------------

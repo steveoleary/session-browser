@@ -29,9 +29,9 @@ subprocess. ``lsof`` runs only when a Codex process exists, for those pids
 alone (13 ms). Any failure marks nothing: a session is never called live, or
 not live, on the strength of a probe that did not work.
 
-On Windows ``windows.py`` answers the same questions but one. There is no
-``lsof`` to say which rollout a Codex holds open, so while a Codex runs that
-was not told which session to resume, its sessions are None.
+On Windows ``windows.py`` answers the same questions. There is no ``lsof``, so
+which rollout a Codex holds open is asked of the Restart Manager, a file at a
+time where lsof is asked a process at a time.
 """
 
 from __future__ import annotations
@@ -212,14 +212,15 @@ def _linux_processes() -> list[tuple[int, list[str]]]:
     return out
 
 
-def _open_transcripts(pids: Iterable[int]) -> set[str] | None:
-    """Real paths of the transcripts *pids* hold open, or None if lsof could
-    not say."""
-    wanted = ",".join(str(p) for p in pids)
-    if not wanted:
+def _open_transcripts(pids: list[int], among: Iterable[str]) -> set[str] | None:
+    """Real paths of the transcripts *pids* hold open, or None if that cannot
+    be read. *among* is the transcripts it matters for, which only Windows
+    needs to be told."""
+    if not pids:
         return set()
     if sys.platform == "win32":
-        return None  # no lsof there; see the module docstring
+        return _windows_open_transcripts(pids, among)
+    wanted = ",".join(str(p) for p in pids)
     try:
         result = subprocess.run(
             ["lsof", "-n", "-P", "-Fn", "-p", wanted],
@@ -241,6 +242,24 @@ def _open_transcripts(pids: Iterable[int]) -> set[str] | None:
         for line in result.stdout.splitlines()
         if line.startswith("n") and line.endswith((".jsonl", ".jsonl.zst"))
     }
+
+
+def _windows_open_transcripts(pids: list[int], among: Iterable[str]) -> set[str] | None:
+    from . import windows
+
+    def written(path: str) -> float:
+        try:
+            return os.stat(path).st_mtime
+        except OSError:
+            return 0.0
+
+    # The one a process has open was nearly always written last.
+    paths = sorted(filter(None, among), key=written, reverse=True)
+    try:
+        return {_realpath(path) for path in windows.open_files(paths, pids)}
+    except Exception as exc:
+        log.debug("could not read which transcripts are open: %s", exc)
+        return None
 
 
 def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> None:
@@ -273,7 +292,12 @@ def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> None:
     for proc in procs:
         by_agent.setdefault(proc.agent, []).append(proc)
     holding = [p.pid for p in procs if p.agent in _HOLDS_TRANSCRIPT_OPEN]
-    open_paths = _open_transcripts(holding) if holding else set()
+    open_paths: set[str] | None = set()
+    if holding:
+        open_paths = _open_transcripts(
+            holding,
+            (s.content_path for s in others if s.provider in _HOLDS_TRANSCRIPT_OPEN),
+        )
     unnamed = [
         p for p in procs if p.agent in _PLACED_BY_FOLDER and not _names_one(p, others)
     ]
