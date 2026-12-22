@@ -93,9 +93,13 @@ What that asks of a change made on a Mac:
 - **`bless` is for macOS or Linux**, and refuses on Windows. Two kinds of number
   are Windows' own and not enforced there: how often ripgrep is started, since a
   command line is an eighth as long, and the loop opcode budgets.
+- **Keep every path in the repository under 160 characters.** Windows gives a
+  checkout 260 for all of it, and `uv tool install git+https://…` puts it in a
+  deep folder. A test holds it.
 
-The shell scripts in `scripts/` and the git hooks are the exception. They are for
-macOS and Linux, and their tests are skipped on Windows.
+The shell scripts in `scripts/` and the git hooks run there from Git Bash. Their
+tests are skipped, since their stand-ins are shell scripts too; CI's Windows job
+installs the command for real instead, from GitHub and with `install-cli.sh`.
 
 ## Performance is a gate, not a trade-off
 

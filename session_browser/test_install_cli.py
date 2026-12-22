@@ -17,7 +17,7 @@ import pytest
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
-    reason="the scripts are bash, for a developer's checkout, and stay so",
+    reason="its stand-ins for uv and Python are shell scripts, which only a shell runs",
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

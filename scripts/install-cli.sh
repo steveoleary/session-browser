@@ -18,7 +18,7 @@
 #
 # To run the working tree itself, use scripts/dev.
 #
-# Usage:
+# Usage (on Windows from Git Bash):
 #   scripts/install-cli.sh            install, or repair and bring up to date
 #   scripts/install-cli.sh --update   bring an installed copy up to date; what the
 #                                     git hooks run. Silent when there is nothing to
@@ -72,17 +72,26 @@ short() { printf '%.7s' "$1"; }
 
 tool_python() {
   tools="$(uv tool dir 2>/dev/null)" || return 1
-  [ -x "$tools/session-browser/bin/python" ] || return 1
-  printf '%s\n' "$tools/session-browser/bin/python"
+  for py in bin/python Scripts/python.exe; do  # the second is where Windows has it
+    [ -x "$tools/session-browser/$py" ] || continue
+    printf '%s\n' "$tools/session-browser/$py"
+    return
+  done
+  return 1
 }
 
 # Where the installed command's code really is. Asked of its own interpreter, from
 # / and with -P, so a checkout in the current directory cannot answer for it.
 running_from() {
   py="$(tool_python)" || return 1
-  (cd / && env -u PYTHONPATH "$py" -P -c \
-    'import os, session_browser as s; print(os.path.dirname(os.path.realpath(s.__path__[0])))' \
-    2>/dev/null)
+  at="$(cd / && env -u PYTHONPATH "$py" -P -c \
+    'import os, session_browser as s; print(end=os.path.dirname(os.path.realpath(s.__path__[0])))' \
+    2>/dev/null)" || return 1
+  # Git Bash writes a directory in a way of its own, and pwd below does too.
+  if command -v cygpath >/dev/null 2>&1; then
+    at="$(cygpath -u "$at")"
+  fi
+  printf '%s\n' "$at"
 }
 
 if [ "$mode" = check ]; then

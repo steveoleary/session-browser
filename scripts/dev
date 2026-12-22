@@ -15,10 +15,12 @@
 set -uo pipefail
 
 top="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if [ ! -x "$top/.venv/bin/python" ]; then
+python="$top/.venv/bin/python"
+[ -x "$python" ] || python="$top/.venv/Scripts/python.exe"  # where Windows has it
+if [ ! -x "$python" ]; then
   printf 'dev: %s has no .venv; run "uv sync" there first.\n' "$top" >&2
   exit 1
 fi
 export XDG_CACHE_HOME="${SESSION_BROWSER_DEV_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/session-browser-dev}"
 # PYTHONPATH and -P: this checkout's package, whatever directory it is run from.
-PYTHONPATH="$top${PYTHONPATH:+:$PYTHONPATH}" exec "$top/.venv/bin/python" -P -m session_browser "$@"
+PYTHONPATH="$top${PYTHONPATH:+:$PYTHONPATH}" exec "$python" -P -m session_browser "$@"

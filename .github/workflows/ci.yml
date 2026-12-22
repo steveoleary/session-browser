@@ -4,8 +4,8 @@ name: CI
 # requires-python claims. Running the claimed floor is the point: the first
 # time 3.12 was exercised it failed two tests that 3.14 had never shown.
 #
-# Not here, on purpose: the editable `uv tool install` and the skill sync in
-# AGENTS.md. Both are local-developer workflow, not properties of the code.
+# Not here, on purpose: the skill sync in AGENTS.md. It is local-developer
+# workflow, not a property of the code.
 
 on:
   push:
@@ -86,3 +86,17 @@ jobs:
         run: uv run python -m pytest session_browser/ -q -rs -n auto --dist loadgroup
       - name: Committed regression fixtures
         run: uv run python -m session_browser.case_runner run
+      # Both ways the command is installed, which only Windows has ever broken.
+      # The first is the README's: it checks the repository out in a folder so
+      # deep that one long path in here stops it.
+      - name: Install from GitHub
+        run: |
+          uv tool install git+https://github.com/${{ github.repository }}@${{ github.sha }}
+          & (Join-Path (uv tool dir --bin) session-browser.exe) --help
+      - name: Install from this checkout, in Git Bash
+        shell: bash
+        run: |
+          git checkout -q -B main
+          scripts/install-cli.sh
+          scripts/install-cli.sh --check
+          scripts/dev --help
