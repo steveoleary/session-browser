@@ -1075,9 +1075,9 @@ def _add_filter_args(p: argparse.ArgumentParser) -> None:
         metavar="SUBSTR",
         help="case-insensitive substring of the session's model, as that "
         "tool's own --model flag spells it (gpt-6.1-sol, "
-        "opencode-go/deepseek-v4.1-flash, grok-4.7). Recorded for Codex, Grok "
-        "and Pi; Claude "
-        "and OpenCode sessions carry model null and never match",
+        "opencode-go/deepseek-v4.1-flash, grok-4.7). Recorded for Codex, "
+        "Grok, Pi and OpenCode 2.x; Claude and OpenCode 1.x sessions carry "
+        "model null and never match",
     )
     p.add_argument(
         "--no-subagents",
@@ -1492,11 +1492,11 @@ def apply_filters(
         out = [s for s in out if q in (s.model or "").lower()]
         # Same reasoning as --repo's blank count: "no session ran on that
         # model" and "no session says which model it ran on" must not read
-        # alike, and for Claude and OpenCode it is always the second.
+        # alike, and for Claude and OpenCode 1.x it is always the second.
         if not out and unknown and warnings is not None:
             warnings.append(
                 f"--model matched nothing, and {unknown} session(s) record no "
-                f"model where discovery reads (Claude and OpenCode never do); "
+                f"model where discovery reads (Claude and OpenCode 1.x never do); "
                 f"a content search for the model name can still reach them"
             )
     if getattr(args, "no_subagents", False):
