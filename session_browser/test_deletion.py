@@ -7,6 +7,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -160,6 +161,12 @@ def fake_codex(tmp_path, monkeypatch):
         "codex",
         "import os, sys\n"
         f"print(*sys.argv[1:], file=open({str(log)!r}, 'a'))\n"
+        "if (free := os.environ.get('FAKE_CODEX_HANG')):\n"
+        "    import time\n"
+        "    end = time.monotonic() + 30\n"
+        "    while not os.path.exists(free) and time.monotonic() < end:\n"
+        "        time.sleep(0.05)\n"
+        "    sys.exit()\n"
         "if os.environ.get('FAKE_CODEX_FAIL'):\n"
         "    sys.exit('no such thread')\n"
         "if not os.environ.get('FAKE_CODEX_KEEP'):\n"
@@ -191,6 +198,21 @@ class TestCodexDelete:
         monkeypatch.setenv("FAKE_CODEX_FAIL", "1")
         with pytest.raises(DeleteFailed, match="exited 1: no such thread"):
             deletion.delete_session(deletion.plan_delete(session, []))
+
+    def test_one_that_hangs_is_given_up_on(self, fake_codex, tmp_path, monkeypatch):
+        """On Windows npm's .cmd is stopped and the program behind it is not:
+        it still runs here when the delete has been reported as failed."""
+        session, _log = fake_codex
+        free = tmp_path / "free"
+        monkeypatch.setenv("FAKE_CODEX_HANG", str(free))
+        monkeypatch.setattr(deletion, "_DELETE_SECONDS", 0.5)
+        began = time.monotonic()
+        try:
+            with pytest.raises(DeleteFailed, match=r"codex delete had not .* 0\.5 sec"):
+                deletion.delete_session(deletion.plan_delete(session, []))
+            assert time.monotonic() - began < 20
+        finally:
+            free.touch()
 
     def test_success_with_the_rollout_still_on_disk_is_a_failure(
         self, fake_codex, monkeypatch

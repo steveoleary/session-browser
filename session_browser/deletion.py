@@ -56,6 +56,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -228,22 +229,36 @@ def _plan_codex(session: Session, subagents: int) -> DeletePlan:
     return DeletePlan(session, (), command, subagents, removes)
 
 
+# How long a provider's own delete may take.
+_DELETE_SECONDS = 60
+
+
 def _run_provider_delete(plan: DeletePlan) -> str:
     tool = f"{Path(plan.command[0]).stem} {plan.command[1]}"
-    try:
-        done = subprocess.run(
-            plan.command,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise DeleteFailed(f"{tool} did not run: {exc}") from exc
+    # What it says goes to files. On Windows the command is a .cmd that npm
+    # made, and stopping that leaves the program it started, which would hold a
+    # pipe open for as long as it hangs.
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            done = subprocess.run(
+                plan.command,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                timeout=_DELETE_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise DeleteFailed(
+                f"{tool} had not finished after {_DELETE_SECONDS} seconds"
+            ) from exc
+        except OSError as exc:
+            raise DeleteFailed(f"{tool} did not run: {exc}") from exc
+        for said in (err, out):
+            said.seek(0)
+        detail = (err.read() or out.read()).decode("utf-8", "replace")
     if done.returncode != 0:
-        detail = (done.stderr or done.stdout).strip().splitlines()
+        detail = detail.strip().splitlines()
         raise DeleteFailed(
             f"{tool} exited {done.returncode}" + (f": {detail[-1]}" if detail else "")
         )
