@@ -13,10 +13,11 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
+from functools import wraps
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import compressed, scan_memo
+from . import compressed, paths, scan_memo
 
 log = logging.getLogger(__name__)
 
@@ -458,8 +459,7 @@ def _claude_session(
     # --here and --cwd silently skip the session. Hence the order:
     # the first user message's cwd, then any cwd seen earlier in
     # the file, then the decode.
-    decoded_project = project_dir.name.replace("-", "/")
-    resolved_cwd = cwd or seen_cwd or decoded_project
+    resolved_cwd = cwd or seen_cwd or _claude_folder(project_dir.name)
     parent_id, subagent_kind = "", ""
     if subagent_of is not None:
         parent_id, subagent_kind, label = _claude_subagent_link(f, subagent_of)
@@ -736,6 +736,18 @@ def _scan_codex_db(db_path: Path) -> list[Session]:
     return sessions
 
 
+def _claude_folder(name: str) -> str:
+    """A best guess at the path a Claude project directory is named for.
+
+    Every character of the path but letters and digits is a "-" in the name.
+    A path from the root therefore starts with one, and a Windows path does
+    not: ``C:\\Users\\test`` is ``C--Users-test``.
+    """
+    if name[:1].isalpha() and name[1:3] == "--":
+        return f"{name[0]}:\\" + name[3:].replace("-", "\\")
+    return name.replace("-", "/")
+
+
 def _realpath_by_directory() -> Callable[[str], str]:
     """``os.path.realpath``, resolving each directory once.
 
@@ -760,6 +772,10 @@ def _realpath_by_directory() -> Callable[[str], str]:
         joined = os.path.join(real_head, tail)
         return os.path.realpath(joined) if os.path.islink(joined) else joined
 
+    if paths.flavour.sep == "\\":
+        # The index may spell a rollout in another case than the walk does, or
+        # with Rust's \\\\?\\ in front.
+        return lambda path: paths.fold(resolve(path))
     return resolve
 
 
@@ -1313,6 +1329,17 @@ def worktree_project(cwd: str) -> str:
     return ""
 
 
+def _either_slash(read: Callable[..., str]) -> Callable[..., str]:
+    """*read*, for a Windows path as well: it takes either slash, and the
+    functions that find a project's name in one split on "/"."""
+
+    @wraps(read)
+    def reading(*paths: str) -> str:
+        return read(*(path.replace("\\", "/") for path in paths))
+
+    return reading
+
+
 def _cwd_project(cwd: str) -> str:
     """A project name from a session directory alone: its worktree's project
     when it is one, else the directory's own name."""
@@ -1339,6 +1366,14 @@ def _codex_repo_name(cwd: str, origin_url: str) -> str:
         origin_url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
     ).removesuffix(".git")
     return remote or _repo_name(cwd)
+
+
+if os.sep == "\\":
+    # Wrapped only there. On macOS and Linux a backslash is a character like
+    # any other, and these run once or more for every session.
+    _repo_name = _either_slash(_repo_name)
+    worktree_project = _either_slash(worktree_project)
+    _codex_repo_name = _either_slash(_codex_repo_name)
 
 
 def _codex_first_user_message(path: Path) -> str:
@@ -1927,7 +1962,7 @@ def _grok_folder(group: Path) -> str:
     if written:
         return written
     name = unquote(group.name)
-    return name if name.startswith("/") else ""
+    return name if os.path.isabs(name) else ""
 
 
 # A Grok events.jsonl opens with a few dozen MCP start-up records before the
@@ -2816,6 +2851,9 @@ def discover_all(providers: Iterable[str] | None = None) -> list[Session]:
                 all_sessions.extend(fut.result())
             except Exception as exc:
                 log.warning("Provider %s discovery failed: %s", name, exc)
+    if paths.flavour.sep == "\\":
+        for s in all_sessions:
+            s.cwd = paths.plain(s.cwd)
     # Newest first; sessions with the same timestamp in id order. A sort on the
     # timestamp alone kept ties in the order discovery listed the files, which is
     # the file system's: name order on APFS, hash order on ext4.

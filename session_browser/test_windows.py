@@ -23,11 +23,25 @@ import time
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from rich.console import Console
 
-from session_browser import deletion, discovery, launch, live, transcript, windows
+from session_browser import (
+    app,
+    cli,
+    config,
+    deletion,
+    demo,
+    discovery,
+    launch,
+    live,
+    paths,
+    transcript,
+    windows,
+)
 from session_browser.discovery import Session
 from session_browser.live import fill_live
 
@@ -769,3 +783,221 @@ def test_a_batch_file_is_no_ripgrep(monkeypatch):
     ):
         monkeypatch.setattr(transcript.shutil, "which", lambda _name, f=found: f)
         assert transcript._ripgrep() == used
+
+
+# -- Paths --------------------------------------------------------------------
+
+
+@pytest.fixture
+def windows_paths(monkeypatch):
+    """Working directories read as Windows reads them, home being C:\\Users\\test."""
+    monkeypatch.setattr(paths, "flavour", ntpath)
+    monkeypatch.setattr(Path, "home", lambda: PureWindowsPath(r"C:\Users\test"))
+    monkeypatch.setattr(
+        app, "worktree_project", discovery._either_slash(discovery.worktree_project)
+    )
+
+
+def _run_in(cwd, sid="a", **fields):
+    return Session(id=sid, provider="claude", cwd=cwd, **fields)
+
+
+class TestPathsOnWindows:
+    @pytest.mark.parametrize(
+        ("one", "other"),
+        [
+            (r"C:\Users\test\Proj", "c:/users/TEST/proj"),
+            (r"C:\Users\test\Proj", "C:\\Users\\test\\Proj\\"),
+            (r"C:\Users\test\Proj", r"\\?\C:\Users\test\Proj"),
+            (r"\\srv\home\proj", r"\\?\UNC\srv\home\proj"),
+            ("C:\\", "c:/"),
+        ],
+    )
+    def test_spellings_of_one_directory_are_equal(self, windows_paths, one, other):
+        assert paths.fold(one) == paths.fold(other)
+
+    def test_a_directory_is_under_another(self, windows_paths):
+        proj = paths.under(r"C:\Users\test\proj")
+        assert proj("c:/users/test/proj/src")
+        assert proj(r"C:\Users\test\proj")
+        assert not proj(r"C:\Users\test\proj-two")
+        assert not proj(r"D:\Users\test\proj")
+        assert paths.under("C:\\")(r"C:\Users")
+
+    @pytest.mark.parametrize(
+        ("path", "shown"),
+        [
+            (r"C:\Users\test\proj", r"~\proj"),
+            ("c:/users/test/proj", "~/proj"),
+            (r"\\?\C:\Users\test\proj", r"~\proj"),
+            (r"C:\Users\test", "~"),
+            (r"C:\Users\tester", r"C:\Users\tester"),
+            (r"D:\proj", r"D:\proj"),
+        ],
+    )
+    def test_home_is_a_tilde(self, windows_paths, path, shown):
+        assert paths.tilde(path) == shown
+
+    @pytest.mark.parametrize(
+        ("path", "name"),
+        [
+            (r"C:\Users\test\proj", "proj"),
+            ("C:\\Users\\test\\proj\\", "proj"),
+            ("C:/Users/test/proj/", "proj"),
+            ("C:\\", "C:\\"),
+        ],
+    )
+    def test_a_project_is_its_directorys_name(self, windows_paths, path, name):
+        assert app._project_name(path) == name
+
+    @pytest.mark.parametrize(
+        ("cwd", "project"),
+        [
+            (r"C:\Users\test\worktrees\proj\quiet-cloud", "proj"),
+            (r"C:\Users\test\proj\.claude\worktrees\quiet-cloud", "proj"),
+            (r"C:\Users\test\.codex\worktrees\12cd\proj", "proj"),
+            ("C:/Users/test/worktrees/proj/quiet-cloud", "proj"),
+            (r"C:\Users\test\proj", ""),
+        ],
+    )
+    def test_a_worktree_is_filed_under_its_project(self, windows_paths, cwd, project):
+        assert app.worktree_project(cwd) == project
+
+    def test_the_name_a_session_is_filed_under(self):
+        name = discovery._either_slash(discovery._repo_name)
+        assert name("C:\\Users\\test\\proj\\") == "proj"
+        codex = discovery._either_slash(discovery._codex_repo_name)
+        assert codex(r"C:\x\checkout", r"D:\repos\proj.git") == "proj"
+        assert codex(r"C:\x\checkout", "https://git.test/o/proj.git") == "proj"
+
+    @pytest.mark.parametrize("cwd", [None, r"C:\Users\test\my-proj"])
+    def test_a_claude_folder_is_decoded_only_without_a_cwd(self, tmp_path, cwd):
+        project = tmp_path / ".claude" / "projects" / "C--Users-test-my-proj"
+        project.mkdir(parents=True)
+        record = {"type": "user", "message": {"role": "user", "content": "a wombat"}}
+        if cwd:
+            record["cwd"] = cwd
+        f = project / "aaaa.jsonl"
+        f.write_text(json.dumps(record) + "\n")
+        with patch.object(Path, "home", return_value=tmp_path):
+            (found,) = discovery.scan_claude()
+        assert found.cwd == (cwd or r"C:\Users\test\my\proj")
+
+    def test_a_rollout_is_matched_however_the_index_spells_it(self, windows_paths):
+        same = {
+            discovery._realpath_by_directory()(path)
+            for path in ("/Users/test/R-1.jsonl", "/users/TEST/r-1.jsonl")
+        }
+        assert len(same) == 1
+
+    def _filter(self, sessions, *argv):
+        args = cli.build_parser().parse_args(["list", "--no-ignore", *argv])
+        warnings = []
+        found = cli.apply_filters(sessions, args, warnings=warnings)
+        return [s.id for s in found], warnings
+
+    def test_here_is_this_directory_in_any_spelling(self, windows_paths, monkeypatch):
+        monkeypatch.setattr(cli.os, "getcwd", lambda: r"c:\users\test\proj")
+        sessions = [
+            _run_in(r"C:\Users\test\proj", "a"),
+            _run_in("C:/Users/test/proj/src", "b"),
+            _run_in(r"C:\Users\test\proj-two", "c"),
+        ]
+        assert sorted(self._filter(sessions, "--here")[0]) == ["a", "b"]
+
+    @pytest.mark.parametrize("asked", ["test/proj", r"Test\Proj"])
+    def test_cwd_takes_either_slash(self, windows_paths, asked):
+        sessions = [_run_in(r"C:\Users\test\proj", "a"), _run_in("C:/Other", "b")]
+        assert self._filter(sessions, "--cwd", asked)[0] == ["a"]
+        assert self._filter(sessions, "--exclude-cwd", asked)[0] == ["b"]
+
+    def test_a_near_miss_is_suggested(self, windows_paths, monkeypatch):
+        monkeypatch.setattr(cli, "Path", PureWindowsPath)
+        sessions = [_run_in(r"C:\work\coffee_run")]
+        found, (warning,) = self._filter(sessions, "--cwd", "coffe_run")
+        assert found == []
+        assert "did you mean 'C:\\\\work\\\\coffee_run'" in warning
+        # A drive is no suggestion: every directory is on one.
+        assert self._filter(sessions, "--cwd", r"c:\\") == ([], [])
+
+    def test_the_projects_to_pick_from(self, windows_paths):
+        sessions = [
+            _run_in(r"C:\Users\test\proj", "a", updated_at="2026-12-01"),
+            _run_in("c:/users/test/proj", "b", updated_at="2026-12-03"),
+            _run_in(r"C:\Users\test\proj\src", "c", updated_at="2026-12-02"),
+            _run_in(r"C:\Users\test\worktrees\proj\x", "d", updated_at="2026-12-01"),
+        ]
+        found = [(c.name, c.sessions) for c in app.project_choices(sessions)]
+        assert found == [("proj", 4), ("src", 1)]
+
+    def test_home_and_the_shelf_below_it_are_not_a_place(self, windows_paths):
+        home = r"C:\Users\test"
+        grades = transcript._metadata_grades(
+            _run_in(r"c:\Users\Test\Projects\Wombat"),
+            ["test", "projects", "wombat"],
+            home,
+        )
+        assert grades == [0, 1, 2]
+
+    @pytest.mark.parametrize(
+        "pattern",
+        [
+            "~/Noise/",
+            "~\\noise\\",
+            "C:/Users/test/noise/",
+            r"c:\Users\Test\Noise",
+            "noise/",
+        ],
+    )
+    def test_the_ignore_file(self, windows_paths, tmp_path, monkeypatch, pattern):
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+        ignore = tmp_path / "session-browser" / "ignore"
+        ignore.parent.mkdir()
+        ignore.write_text("\ufeff" + pattern + "\n", encoding="utf-8")
+        rules = config.load_ignore()
+        assert rules.ignores(r"C:\Users\test\noise\run-1")
+        assert not rules.ignores(r"C:\Users\test\proj")
+
+    def test_a_delete_lists_what_goes_under_its_folder(
+        self, windows_paths, monkeypatch
+    ):
+        monkeypatch.setattr(app.os.path, "isabs", ntpath.isabs)
+        folder = r"C:\Users\test\.claude\projects\C--Users-test-proj"
+        plan = SimpleNamespace(
+            removes=[
+                deletion.Removal("transcript", folder + r"\aaaa.jsonl"),
+                deletion.Removal("subagents", folder + r"\aaaa"),
+            ],
+            subagents=0,
+        )
+        screen = SimpleNamespace(_plan=plan)
+        shown = app.ConfirmDelete._removals(screen)
+        console = Console(file=io.StringIO(), width=100)
+        console.print(shown)
+        lines = [line.strip() for line in console.file.getvalue().splitlines()]
+        assert lines == [
+            "~\\.claude\\projects\\C--Users-test-proj\\",
+            "transcript  aaaa.jsonl",
+            "subagents   aaaa",
+        ]
+
+
+def test_the_demo_names_folders_as_the_agents_do():
+    assert demo._claude_project_dir(r"C:\Users\test") == "C--Users-test"
+    assert demo._pi_project_dir(r"C:\Users\test") == "--C--Users-test--"
+    assert demo._claude_project_dir("/Users/test") == "-Users-test"
+    assert demo._pi_project_dir("/Users/test") == "--Users-test--"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        r"C:\Users\test\AppData\Local\Temp\claude\C--w\{}\scratchpad\brief.md",
+        "/private/tmp/claude-501/-Users-test-proj/{}/scratchpad/brief.md",
+    ],
+)
+def test_a_brief_in_a_scratchpad_names_who_wrote_it(path):
+    writer = "0a1b2c3d-0000-4000-8000-00000000000a"
+    path = path.format(writer)
+    entry = transcript.TranscriptEntry(role="user", text=f"Read {path}, please.")
+    assert cli._briefed_by(_run_in("", "other"), [entry]) == (writer, path)

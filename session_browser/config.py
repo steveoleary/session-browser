@@ -15,7 +15,8 @@ Both live in one directory, ``$XDG_CONFIG_HOME/session-browser`` (by default
         ~/Projects/bloodhound-dogfood/
 
     ``~/`` at the start of a pattern means the home directory. A session with
-    no recorded cwd has nothing to match and is never ignored.
+    no recorded cwd has nothing to match and is never ignored. On Windows a
+    pattern takes either slash after a drive letter or ``~``, and any case.
 
     There is deliberately no per-directory ignore file. A session's cwd is a
     historical path, and the worktrees that produce the most noise are exactly
@@ -32,10 +33,13 @@ Both live in one directory, ``$XDG_CONFIG_HOME/session-browser`` (by default
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from pathlib import Path
 
 from pathspec import GitIgnoreSpec
+
+from . import paths
 
 
 class ConfigError(Exception):
@@ -62,7 +66,9 @@ def _read(path: Path) -> str | None:
     (the comparator points it at os.devnull to read no config at all) has no
     config in it, which is not an error the user made."""
     try:
-        return path.read_text(encoding="utf-8")
+        # -sig: Notepad may start a file with a byte order mark, which would
+        # otherwise be part of the first pattern.
+        return path.read_text(encoding="utf-8-sig")
     except (FileNotFoundError, NotADirectoryError):
         return None
     except (OSError, UnicodeDecodeError) as exc:
@@ -90,13 +96,22 @@ class IgnoreRules:
             # leading slash is an absolute path and one without matches at any
             # depth. The trailing slash marks the cwd as a directory, which is
             # what makes a `dir/` pattern apply to it.
-            hit = self._memo[cwd] = self._spec.match_file(cwd.lstrip("/") + "/")
+            where = paths.fold(cwd)
+            if paths.flavour.sep == "\\":
+                where = where.replace("\\", "/")
+            hit = self._memo[cwd] = self._spec.match_file(where.lstrip("/") + "/")
         return hit
 
 
 def _expand_home(line: str, home: str) -> str:
     negated = line.startswith("!")
     body = line[1:] if negated else line
+    if paths.flavour.sep == "\\":
+        # Git's escape character is the slash a Windows path is written with.
+        # A line that starts as such a path means the slash.
+        if re.match(r"~\\|[A-Za-z]:\\", body):
+            body = body.replace("\\", "/")
+        body, home = body.lower(), home.lower().replace("\\", "/")
     if body.startswith("~/"):
         body = home + body[1:]
     return ("!" if negated else "") + body

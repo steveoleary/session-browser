@@ -9,10 +9,9 @@ import re
 import subprocess
 import sys
 from bisect import bisect_left
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from collections.abc import Set as AbstractSet
 from functools import wraps
-from pathlib import Path
 from typing import ClassVar, NamedTuple
 
 try:
@@ -38,7 +37,7 @@ except ImportError:
 
 from datetime import UTC
 
-from . import deletion, multiplexer
+from . import deletion, multiplexer, paths
 from .config import ConfigError, load_ignore, load_tui_settings
 from .discovery import Session, discover_all, fill_endings, worktree_project
 from .live import describe as describe_live
@@ -810,7 +809,7 @@ def _project_name(cwd: str, max_len: int = 18) -> str:
     """Directory basename identifying the session's project, or '—'."""
     if not cwd:
         return "—"
-    name = os.path.basename(cwd.rstrip(os.sep)) or cwd
+    name = paths.name(cwd)
     if len(name) > max_len:
         name = name[: max_len - 1] + "…"
     return name
@@ -1533,22 +1532,29 @@ def _fill_endings_and_live(sessions: list[Session]) -> set[str]:
 
 def _scope_project(base: str) -> str:
     """The project name a scope on *base* also takes worktrees of."""
-    return worktree_project(base) or os.path.basename(base.rstrip(os.sep))
+    return worktree_project(base) or paths.name(base)
 
 
-def _in_scope(cwd: str, base: str, project: str, cwd_project: str) -> bool:
-    """Whether a session run in *cwd* falls in the scope on *base*.
+def _in_scope(base: str) -> Callable[[str, str], bool]:
+    """A test for a session run in *cwd* falling in the scope on *base*.
 
     At or under *base* (the CLI's --here rule), or run in a worktree of the
-    project *base* names. *project* is ``_scope_project(base)`` and
-    *cwd_project* is ``worktree_project(cwd)``, passed in so a caller testing
-    many pairs works each one out once.
+    project *base* names. It takes ``paths.fold`` of the cwd and of
+    ``worktree_project(cwd)``, folded by the caller so that one testing many
+    pairs works each one out once.
     """
-    return (
-        cwd == base
-        or cwd.startswith(base + os.sep)
-        or bool(project and cwd_project == project)
-    )
+    project = paths.fold(_scope_project(base))
+    base = paths.fold(base)
+    below = base + paths.flavour.sep
+
+    def holds(cwd: str, cwd_project: str) -> bool:
+        return (
+            cwd == base
+            or cwd.startswith(below)
+            or bool(project and cwd_project == project)
+        )
+
+    return holds
 
 
 def _scope_name(path: str, max_len: int = 28) -> str:
@@ -1587,13 +1593,15 @@ def project_choices(sessions: Sequence[Session]) -> list[ProjectChoice]:
     not counted; a path scope excludes them anyway.
     """
     exact: dict[str, list] = {}  # cwd -> [count, latest sort_key]
+    spelled: dict[str, str] = {}  # folded cwd -> the first spelling of it met
     for s in sessions:
         if not s.cwd:
             continue
         key = s.sort_key
-        entry = exact.get(s.cwd)
+        cwd = spelled.setdefault(paths.fold(s.cwd), s.cwd)
+        entry = exact.get(cwd)
         if entry is None:
-            exact[s.cwd] = [1, key]
+            exact[cwd] = [1, key]
         else:
             entry[0] += 1
             entry[1] = max(entry[1], key)
@@ -1610,7 +1618,7 @@ def project_choices(sessions: Sequence[Session]) -> list[ProjectChoice]:
     for cwd, project in tree.items():
         if project:
             continue
-        name = os.path.basename(cwd.rstrip(os.sep)) or cwd
+        name = paths.name(cwd)
         homes.add(name)
         latest = exact[cwd][1]
         if name in checkouts:
@@ -1622,13 +1630,13 @@ def project_choices(sessions: Sequence[Session]) -> list[ProjectChoice]:
         if project not in homes
     )
     choices = []
+    counted = [
+        (folded, paths.fold(tree[cwd]), exact[cwd][0])
+        for folded, cwd in spelled.items()
+    ]
     for path, name, latest in rows:
-        project = _scope_project(path)
-        total = sum(
-            n
-            for cwd, (n, _) in exact.items()
-            if _in_scope(cwd, path, project, tree[cwd])
-        )
+        holds = _in_scope(path)
+        total = sum(n for cwd, project, n in counted if holds(cwd, project))
         choices.append(ProjectChoice(path, name, total, latest))
     choices.sort(key=lambda c: c.latest, reverse=True)
     return choices
@@ -1712,7 +1720,7 @@ class ProjectPicker(ModalScreen["str | None"]):
         return (
             f"{mark} [bold]{_escape_markup(name)}[/]  "
             f"{choice.sessions:>5,}  {_relative_time(choice.latest):>10}  "
-            f"[dim]{_escape_markup(_tilde(choice.path))}[/]"
+            f"[dim]{_escape_markup(paths.tilde(choice.path))}[/]"
         )
 
     def _refill(self, query: str) -> None:
@@ -1780,14 +1788,6 @@ class ProjectPicker(ModalScreen["str | None"]):
 
     def action_cancel(self) -> None:
         self.dismiss(None)
-
-
-def _tilde(path: str) -> str:
-    """*path* with the home directory written as ``~``."""
-    home = str(Path.home())
-    if path == home or path.startswith(home + os.sep):
-        return "~" + path[len(home) :]
-    return path
 
 
 class ConfirmResumeLive(ModalScreen[bool]):
@@ -1879,7 +1879,7 @@ class ConfirmDelete(ModalScreen["deletion.DeletePlan | None"]):
 
     def compose(self) -> ComposeResult:
         s = self._plan.session
-        identity = " · ".join(x for x in (s.provider, s.id, _tilde(s.cwd)) if x)
+        identity = " · ".join(x for x in (s.provider, s.id, paths.tilde(s.cwd)) if x)
         with Vertical(id="confirm-delete"):
             yield Static(
                 Content.from_markup("[bold $error]Delete this session permanently?[/]")
@@ -1906,17 +1906,18 @@ class ConfirmDelete(ModalScreen["deletion.DeletePlan | None"]):
         """
         removes = self._plan.removes
         width = max((len(r.label) for r in removes), default=0)
+        sep = paths.flavour.sep
         parts: list = []
         grid: Table | None = None
         folder: str | None = None
         for removal in removes:
             here, name = None, removal.value
             if os.path.isabs(name):
-                here, _, name = _tilde(name).rpartition("/")
+                here, _, name = paths.tilde(name).rpartition(sep)
             if grid is None or here != folder:
                 folder = here
                 if here is not None:
-                    parts.append(Text(f"{here}/", style="dim"))
+                    parts.append(Text(f"{here}{sep}", style="dim"))
                 grid = Table.grid(padding=(0, 2))
                 grid.add_column(style="dim", no_wrap=True, min_width=width)
                 grid.add_column(overflow="fold")
@@ -2505,12 +2506,14 @@ class SessionBrowser(App):
         base = self._scope
         if base is None:
             return list(sessions)
-        project = _scope_project(base)
-        return [
-            s
-            for s in sessions
-            if s.cwd and _in_scope(s.cwd, base, project, worktree_project(s.cwd))
-        ]
+        holds = _in_scope(base)
+        # Asked once of each directory: sessions share them.
+        inside: dict[str, bool] = {"": False}
+        for s in sessions:
+            cwd = s.cwd or ""
+            if cwd not in inside:
+                inside[cwd] = holds(paths.fold(cwd), paths.fold(worktree_project(cwd)))
+        return [s for s in sessions if inside[s.cwd or ""]]
 
     def _update_meta_count(self) -> None:
         """Refresh only the header count, leaving the status bar alone."""
@@ -2571,7 +2574,7 @@ class SessionBrowser(App):
         self._flash_status(
             "Scope: all projects"
             if path is None
-            else f"Scope: {self._scope_label()} ({_escape_markup(_tilde(path))})"
+            else f"Scope: {self._scope_label()} ({_escape_markup(paths.tilde(path))})"
         )
 
     def action_toggle_ignored(self) -> None:

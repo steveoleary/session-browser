@@ -38,7 +38,7 @@ from itertools import count as _count
 from operator import itemgetter
 from pathlib import Path
 
-from session_browser import compressed, entry_cache
+from session_browser import compressed, entry_cache, paths
 from session_browser.discovery import (
     OPENCODE_V1,
     Session,
@@ -2770,9 +2770,14 @@ def _metadata_grades(session: Session, terms: list[str], home: str) -> list[int]
     """
     cwd = session.cwd or ""
     shelf = ""
-    if home and (cwd == home or cwd.startswith(home + os.sep)):
+    sep = paths.flavour.sep
+    if sep == "\\":
+        # Folded, as the place it goes into is; so one spelling of a directory
+        # is as good as another.
+        cwd, home = paths.fold(cwd), paths.fold(home)
+    if home and (cwd == home or cwd.startswith(home + sep)):
         cwd = cwd[len(home) :]
-        head, _, deeper = cwd.lstrip(os.sep).partition(os.sep)
+        head, _, deeper = cwd.lstrip(sep).partition(sep)
         if deeper:
             shelf, cwd = head, deeper
     place = normalize_match_text(f"{cwd} {session.repository or ''}")

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sqlite3
 import sys
@@ -537,7 +538,7 @@ def _specs(here: str) -> list[_Spec]:
 
 def _claude_project_dir(cwd: str) -> str:
     """Claude encodes the project path as a flat directory name."""
-    return "-" + cwd.lstrip("/").replace("/", "-")
+    return re.sub(r"[/\\:]", "-", cwd)
 
 
 def _write_claude(home: Path, spec: _Spec, now: datetime) -> None:
@@ -622,7 +623,7 @@ def _write_claude(home: Path, spec: _Spec, now: datetime) -> None:
 
 def _pi_project_dir(cwd: str) -> str:
     """pi encodes the project path as a flat directory name, fenced by "--"."""
-    return "--" + cwd.strip("/").replace("/", "-") + "--"
+    return "--" + re.sub(r"[/\\:]", "-", cwd.strip("/\\")) + "--"
 
 
 def _write_pi(home: Path, spec: _Spec, now: datetime) -> None:

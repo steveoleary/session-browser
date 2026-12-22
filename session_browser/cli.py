@@ -23,6 +23,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import paths
 from .config import ConfigError, load_ignore
 from .discovery import (
     ALL_SCANNERS,
@@ -1771,10 +1772,10 @@ def apply_filters(
                 values=[s.repository for s in candidates if s.repository],
             )
     if args.cwd:
-        q = args.cwd.lower()
+        q = paths.searchable(args.cwd)
         candidates = out
         blank = sum(1 for s in out if not (s.cwd or "").strip())
-        out = [s for s in out if q in (s.cwd or "").lower()]
+        out = [s for s in out if q in paths.searchable(s.cwd or "")]
         if not out and blank and warnings is not None:
             warnings.append(
                 f"--cwd matched nothing, and {blank} session(s) have no "
@@ -1820,13 +1821,9 @@ def apply_filters(
                 f"inside or outside the requested window"
             )
     if getattr(args, "here", False):
-        base = os.getcwd()
+        here = paths.under(os.getcwd())
         missing = sum(1 for s in out if not (s.cwd or "").strip())
-        out = [
-            s
-            for s in out
-            if s.cwd and (s.cwd == base or s.cwd.startswith(base + os.sep))
-        ]
+        out = [s for s in out if s.cwd and here(s.cwd)]
         if missing and warnings is not None:
             warnings.append(
                 f"--here excluded {missing} session(s) with no recorded cwd; "
@@ -1885,7 +1882,7 @@ def apply_filters(
             # "").lower() ...)` re-lowers for every pattern. No loop opcode
             # probe covers apply_filters, so nothing but this comment and the
             # tests defend it.
-            c = (s.cwd or "").lower()
+            c = paths.searchable(s.cwd or "")
             if not any(p in c for p in excluded):
                 kept.append(s)
         out = kept
@@ -1959,8 +1956,9 @@ def _append_near_miss_warning(
         key = value.lower()
         by_key.setdefault(key, value)
         if path_components:
-            for component in Path(value).parts:
-                if component not in (os.sep, ""):
+            whole = Path(value)
+            for component in whole.parts:
+                if component != whole.anchor:
                     by_key.setdefault(component.lower(), value)
     close = difflib.get_close_matches(query.lower(), by_key, n=3, cutoff=0.8)
     suggestions = list(dict.fromkeys(by_key[key] for key in close))
@@ -1984,7 +1982,7 @@ def _exclude_patterns(args) -> list[str]:
         return []
     patterns = []
     for value in raw:
-        pattern = value.strip().lower()
+        pattern = paths.searchable(value.strip())
         if not pattern:
             raise CliError(
                 "--exclude-cwd needs a non-empty substring; an empty value "
@@ -2676,11 +2674,12 @@ def _fork_receipt(
 # brief at <that path> and follow it": the one trace a cross-tool hand-off
 # leaves in the session that received it. Measured 2026-11-01: 20 sessions
 # here open that way with nothing else linking them to their briefer (Codex,
-# Pi and Claude panes), 10 of whose briefers are still on disk.
+# Pi and Claude panes), 10 of whose briefers are still on disk. On Windows it
+# is under the user's own temporary directory, with no uid to put in the name.
 _SCRATCHPAD_BRIEF = re.compile(
-    r"(?P<path>\S*/claude-\d+/[^/\s]+/"
+    r"(?P<path>\S*[/\\]claude(?:-\d+)?[/\\][^/\\\s]+[/\\]"
     r"(?P<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
-    r"/scratchpad/\S*)"
+    r"[/\\]scratchpad[/\\]\S*)"
 )
 
 
@@ -4239,13 +4238,6 @@ def _sparkline(counts: list[int]) -> str:
     )
 
 
-def _shorten_home(path: str) -> str:
-    home = str(Path.home())
-    if path == home or path.startswith(home + os.sep):
-        return "~" + path[len(home) :]
-    return path
-
-
 _INT_ARRAY_RE = re.compile(r"\[\n\s+-?\d+(?:,\n\s+-?\d+)*\n\s*\]")
 
 
@@ -4490,4 +4482,4 @@ def _print_stats_text(payload: dict, *, distinct_cwds: int) -> None:
         print()
         print("top working directories")
         for d in payload["top_cwds"]:
-            print(f"  {d['count']:>5}  {_shorten_home(d['cwd'])}")
+            print(f"  {d['count']:>5}  {paths.tilde(d['cwd'])}")
