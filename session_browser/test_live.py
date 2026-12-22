@@ -302,6 +302,8 @@ def test_delete_refuses_a_live_codex_session():
 
 
 def test_delete_goes_ahead_when_the_probe_cannot_say(monkeypatch):
+    # But on Windows, where test_windows.py has it refused.
+    monkeypatch.setattr(live.sys, "platform", "linux")
     s = Session(
         id="0199a213-81c0-7800-8aa1-bbab2a035a53",
         provider="codex",

@@ -297,12 +297,16 @@ def _windows_open_transcripts(pids: list[int], among: Iterable[str]) -> set[str]
         return None
 
 
-def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> None:
+def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> dict[str, str]:
     """Say, for each session, whether a running agent process holds it.
 
     Claude and Grok sessions keep what discovery read from their registries,
     unless *refresh* asks for them again -- what a guard about to act
     on the answer wants. Everything else is asked of the process table, once.
+
+    What could not be asked is returned, by agent. A session of one that is
+    not in there and is left at None is one that no running process was seen
+    to hold, though all of them were looked at.
     """
     sessions = list(sessions)
     if refresh:
@@ -319,10 +323,11 @@ def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> None:
                 s.live = s.id in ids
     others = [s for s in sessions if s.provider in _AGENTS]
     if not others:
-        return
+        return {}
     procs = agent_processes()
     if procs is None:
-        return
+        return dict.fromkeys(_AGENTS, "what is running")
+    unasked = {}
     by_agent: dict[str, list[AgentProcess]] = {}
     for proc in procs:
         by_agent.setdefault(proc.agent, []).append(proc)
@@ -333,10 +338,15 @@ def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> None:
             holding,
             (s.content_path for s in others if s.provider in _HOLDS_TRANSCRIPT_OPEN),
         )
+        if open_paths is None:
+            unasked |= dict.fromkeys(_HOLDS_TRANSCRIPT_OPEN, "which files it has open")
     unnamed = [
         p for p in procs if p.agent in _PLACED_BY_FOLDER and not _names_one(p, others)
     ]
     places = _process_places([p.pid for p in unnamed]) if unnamed else {}
+    unasked |= {
+        p.agent: "which directory one runs in" for p in unnamed if p.pid not in places
+    }
     for s in others:
         running = by_agent.get(s.provider)
         if not running:
@@ -355,6 +365,7 @@ def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> None:
             if proc.agent == s.provider
         )
         s.live = True if named or held or placed else None
+    return unasked
 
 
 def _names(proc: AgentProcess, s: Session) -> bool:

@@ -117,9 +117,17 @@ def plan_delete(session: Session, sessions: Iterable[Session]) -> DeletePlan:
         raise DeleteRefused(
             "This is a subagent; delete the session that spawned it instead"
         )
-    if live.is_live(session):
+    unasked = live.fill_live([session], refresh=True)
+    if session.live:
         raise DeleteRefused(
             f"This session is still running, {live.describe(session)}; exit it first"
+        )
+    if sys.platform == "win32" and session.provider in unasked:
+        # Ordinary there, where a terminal is often run as administrator, and
+        # closing an agent costs less than a session deleted under one.
+        raise DeleteRefused(
+            f"Windows did not say {unasked[session.provider]}, so this cannot tell "
+            f"whether {session.provider} has the session open; exit it first"
         )
     subagents = _count_descendants(session, sessions)
     if session.provider == "claude":

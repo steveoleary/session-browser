@@ -924,6 +924,30 @@ class TestLiveOnWindows:
         fill_live([s])
         assert s.live is None
 
+    def test_no_delete_while_windows_will_not_say_what_an_agent_holds(
+        self, world, monkeypatch
+    ):
+        monkeypatch.setattr(deletion.shutil, "which", lambda name: name)
+        codex = self._session("0199a213-81c0-7800-8aa1-bbab2a035a53", content_path="r")
+        other = self._session("ses_a", "opencode", cwd=str(world.folder))
+
+        def refused(s, why):
+            with pytest.raises(deletion.DeleteRefused, match=f"did not say {why}.*{s}"):
+                deletion.plan_delete(sessions[s], [])
+
+        sessions = {"codex": codex, "opencode": other}
+        self._add(world, 8, "codex.exe", "codex.exe app-server --listen unix://")
+        # It says that this Codex has no such file open, so the delete is on.
+        assert deletion.plan_delete(codex, []).command
+        world.no_restart_manager = True
+        refused("codex", "which files it has open")
+        # One run as administrator says what it was told, and not where it is.
+        self._add(world, 12, "opencode.exe", "opencode", world.folder, **{"32-bit": 1})
+        refused("opencode", "which directory one runs in")
+        world.walk_ends_with = 8  # ERROR_NOT_ENOUGH_MEMORY, not the end
+        refused("codex", "what is running")
+        refused("opencode", "what is running")
+
     def test_a_pi_transcript_is_not_deleted_under_a_pi_that_may_hold_it(self, world):
         elsewhere = world.folder / "elsewhere"
         elsewhere.mkdir()
