@@ -3034,13 +3034,7 @@ def _first_said_time(r) -> datetime | None:
     """When _first_said's entry was written, or None when it was not stamped.
     From the entry search already holds: nothing is read for it."""
     m = _first_said(r)
-    if m is None or not m.entry.timestamp:
-        return None
-    try:
-        dt = datetime.fromisoformat(m.entry.timestamp)
-    except ValueError:
-        return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+    return None if m is None else _parse_ts(m.entry.timestamp)
 
 
 def _keep_matches_in_roles(results, roles: set[str]) -> None:

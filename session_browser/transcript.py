@@ -315,7 +315,9 @@ def _parse_ts(raw: str) -> datetime | None:
         return None
     try:
         dt = datetime.fromisoformat(raw)
-    except ValueError:
+    except (TypeError, ValueError):
+        # TypeError: an entry's stamp is whatever its record holds, and one
+        # that is a JSON number is no more a time here than a garbled string.
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 

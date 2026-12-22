@@ -1411,6 +1411,24 @@ class TestEntryAnchor:
         assert error["code"] == code_
         assert says in error["message"]
 
+    def test_a_stamp_that_is_not_text_is_no_time_at_all(self, talks):
+        """A record can hold a JSON number where the time should be. That is
+        an entry with no recorded time, to whatever reads one."""
+        path = Path(talks.sessions[0].content_path)
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        records[3]["timestamp"] = 1780653720
+        path.write_text("".join(json.dumps(r) + "\n" for r in records))
+        for flag in ("--after", "--before"):
+            code, _, err = talks("list", flag, "claude:long1:3")
+            assert code == 1
+            assert "no recorded time" in json.loads(err)["error"]["message"]
+        code, out, _ = talks("get", "claude:long1", "--format", "text")
+        assert code == 0
+        assert "decided: cache the numbat count" in out
+        # Untimed, so last of those --sort first-said puts in order.
+        found = self._search(talks, "decided", "breakfast", "--sort", "first-said")
+        assert list(found) == ["earlier", "long1"]
+
     def test_an_unreadable_or_empty_anchor_is_an_error(self, talks):
         path = Path(talks.sessions[0].content_path)
         path.write_text("")
