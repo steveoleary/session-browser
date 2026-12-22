@@ -570,6 +570,19 @@ NPM = r"C:\Users\test\AppData\Roaming\npm\node_modules"
         ([NODE, NPM + r"\opencode-ai\bin\opencode"], "opencode"),
         ([NODE, NPM + r"\@frob\pi-coding-agent\dist\cli.js", "--session", "x"], "pi"),
         (["node", "--no-warnings", NPM + r"\pi-coding-agent\dist\cli.js"], "pi"),
+        # The package a script is in, and not a folder further up: a dev
+        # server in a checkout of Pi, a package Pi depends on, and a name that
+        # is only a folder inside another package.
+        (["node", r"C:\src\pi-coding-agent\node_modules\vite\bin\vite.js"], ""),
+        ([NODE, NPM + r"\@x\pi-coding-agent\node_modules\frob\cli.js"], ""),
+        ([NODE, NPM + r"\frob\pi-coding-agent\cli.js"], ""),
+        (["node", r"C:\src\pi-coding-agent\build.js"], ""),
+        (["node", r"node_modules\@x\pi-coding-agent\dist\cli.js"], "pi"),
+        # pnpm keeps the package below a folder named for its version.
+        (
+            ["node", NPM + r"\.pnpm\@x+pi@1\node_modules\@x\pi-coding-agent\cli.js"],
+            "pi",
+        ),
         ([r"C:\bun\bun.exe", r"C:\x\pi"], "pi"),
         ([NODE, NPM + r"\frob\dist\cli.js"], ""),
         ([NODE], ""),

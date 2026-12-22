@@ -88,7 +88,7 @@ def _program(argv: list[str]) -> str:
     return name if name in _AGENTS else ""
 
 
-# Agents whose script is not named for them, by the npm package it is in.
+# Agents whose script is not named for them, by the npm package it belongs to.
 _PACKAGES = {"pi-coding-agent": "pi"}
 
 
@@ -99,7 +99,9 @@ def _windows_program(argv: list[str]) -> str:
     has no links to make: where macOS runs ``node /opt/homebrew/bin/pi``, the
     ``.cmd`` it writes on Windows runs the package's own script,
     ``node.exe ...\\@openai\\codex\\bin\\codex.js``. So a script goes by its
-    name less the ``.js``, and Pi's, which is a ``cli.js``, by its package.
+    name less the ``.js``, and Pi's, which is a ``cli.js``, by its package:
+    the one it is installed in, since a folder of that name further up is
+    only where somebody keeps a checkout.
     """
     from . import windows
 
@@ -107,9 +109,19 @@ def _windows_program(argv: list[str]) -> str:
     if name in _INTERPRETERS:
         script = next((a for a in argv[1:] if not a.startswith("-")), "")
         name = windows.program_name(script).removesuffix(".js")
-        for part in script.lower().replace("\\", "/").split("/"):
-            name = _PACKAGES.get(part, name)
+        name = _PACKAGES.get(_npm_package(script), name)
     return name if name in _AGENTS else ""
+
+
+def _npm_package(script: str) -> str:
+    """The npm package *script* is installed in, without its scope, or ""."""
+    path = "/" + script.lower().replace("\\", "/")  # it may be a relative one
+    _, installed, inside = path.rpartition("/node_modules/")
+    if not installed:
+        return ""
+    if inside.startswith("@"):
+        inside = inside.partition("/")[2]
+    return inside.partition("/")[0]
 
 
 def agent_processes() -> list[AgentProcess] | None:
