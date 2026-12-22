@@ -1,16 +1,15 @@
 """What this package asks of Windows itself: processes, and the clipboard.
 
-macOS and Linux answer the same questions with signal 0, ``sysctl``, ``/proc``
-and ``lsof``. None of those exist on Windows, and the first of them
+macOS and Linux answer the same questions with signal 0, ``sysctl``, ``/proc``,
+``lsof`` and ``pbcopy``. None of those exist on Windows, and the first of them
 is worse than missing: ``os.kill(pid, 0)`` there sends CTRL_C_EVENT, whose value
 is 0, to the console instead of asking about a process. So each question is put
-to the documented Win32 call, through ctypes, with no dependency and no
-subprocess.
+to the Win32 call for it, through ctypes, with no dependency and no subprocess.
 
 Imported only on Windows, and only by a command that asks: ctypes is a few
-milliseconds of import, and most commands ask nothing here. Every function
-answers "cannot say" (None, or nothing at all) rather than guess, which its
-callers read as marking nothing.
+milliseconds of import, and most commands ask nothing here. What cannot be read
+is None or an OSError, never a guess, and the callers take either as marking
+nothing.
 
 Two rules keep the calls themselves honest:
 
@@ -41,11 +40,14 @@ _MAX_PATH = 260
 _QUERY_LIMITED_INFORMATION = 0x1000
 _VM_READ = 0x0010
 
-# NtQueryInformationProcess classes. The command line one is from Windows 8.1,
-# and needs no more access than the handle asks for, which is why the command
-# line is not read out of the process's memory the way older tools do it.
+# NtQueryInformationProcess classes. The command line one is from Windows 8.1
+# and not in Microsoft's list, but psutil relies on it; it needs no more access
+# than the handle asks for, which is why the command line is not read out of
+# the process's memory the way older tools do it.
 _BASIC_INFORMATION = 0
 _COMMAND_LINE_INFORMATION = 60
+# "No such question", which a sandbox or a very old Windows may answer.
+_UNSUPPORTED = frozenset({0xC0000002, 0xC0000003})
 # "Your buffer is too small", in the three spellings NT has for it.
 _TOO_SMALL = frozenset({0xC0000004, 0xC0000023, 0x80000005})
 
@@ -94,10 +96,11 @@ class _BasicInformation(ctypes.Structure):
 
 
 # Where a 64-bit process keeps its working directory: the PEB's pointer to the
-# process parameters, and CurrentDirectory.DosPath inside those. winternl.h
-# declares the first, and places ImagePathName at 0x60 in the second, two
-# fields after this one. They have not moved since 64-bit Windows began, and
-# psutil and Process Explorer read them the same way.
+# process parameters, and the current directory's path inside those. Microsoft
+# documents the first, but not the second: in its RTL_USER_PROCESS_PARAMETERS
+# that is a reserved field, ahead of an ImagePathName at 0x60. The offset is
+# the one psutil's declaration of the structure comes to (its ntextapi.h, read
+# 2026-12-22).
 _PEB_PARAMETERS = 0x20
 _PARAMETERS_CURRENT_DIRECTORY = 0x38
 
@@ -280,6 +283,10 @@ def _command_line(handle: int) -> str:
         )
         if status & 0xFFFFFFFF in _TOO_SMALL and size.value > len(buffer):
             continue
+        if status & 0xFFFFFFFF in _UNSUPPORTED:
+            # Then it goes for every process, and an agent running under node
+            # would be reported as not running.
+            raise OSError("this Windows does not say what a process was told")
         if status != 0:
             return ""
         # The string's own characters follow its header in the same buffer.

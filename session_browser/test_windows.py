@@ -326,6 +326,7 @@ class FakeWindows:
         self.processes = {p["pid"]: p for p in processes}
         self.error = 0
         self.walk_ends_with = 18  # ERROR_NO_MORE_FILES
+        self.no_command_lines = False
         self.open_handles = set()
         self.dlls = {}
         # Loaded once per process, so each fake gets a loader of its own.
@@ -389,6 +390,8 @@ class _FakeDll:
                 out._obj.PebBaseAddress = process["peb"]
                 return 0
             assert kind == 60
+            if world.no_command_lines:
+                return ctypes.c_int32(0xC0000003).value
             line = process["line"].encode("utf-16-le")
             header = ctypes.sizeof(windows._UnicodeString)
             needed._obj.value = header + len(line)
@@ -644,6 +647,13 @@ class TestLiveOnWindows:
         s = self._session(
             "a", "opencode", cwd=str(world.folder), updated_at="2026-12-01T10:05:00Z"
         )
+        fill_live([s])
+        assert s.live is None
+
+    def test_a_windows_that_gives_no_command_lines_marks_nothing(self, world):
+        self._add(world, 8, "node.exe", r"node C:\bin\pi --session p")
+        world.no_command_lines = True
+        s = self._session("p", "pi")
         fill_live([s])
         assert s.live is None
 
