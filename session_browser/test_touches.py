@@ -401,6 +401,7 @@ class TestSplit:
             answers = PathFilter("~/proj")._check(sessions)
         assert answers == [False, None, False, False]
 
+    @pytest.mark.usefixtures("worker_processes")
     def test_worker_processes_give_the_same_answer(self, sessions):
         real, routed = transcript._map_in_processes, []
 

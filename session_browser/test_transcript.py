@@ -4604,6 +4604,7 @@ class TestProcessPoolParse:
         assert count == in_thread.match_count == 1
         assert matches[0].entry.role == in_thread.matches[0].entry.role == "system"
 
+    @pytest.mark.usefixtures("worker_processes")
     def test_process_results_identical_to_threads(self, tmp_path):
         """Real worker processes, compared against the thread path."""
         sessions = self._corpus(tmp_path)

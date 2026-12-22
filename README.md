@@ -311,7 +311,7 @@ opening prompt.
 
 ```bash
 uv sync
-uv run pytest session_browser/ -q
+uv run pytest session_browser/ -q -n 6 --dist loadgroup
 uv run ruff check .
 uv run ruff format --check .
 ```

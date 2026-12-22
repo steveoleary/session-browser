@@ -33,6 +33,10 @@ from session_browser.perf_budget import (
     rg_available,
 )
 
+# One worker for the whole file when the suite is run in parallel: every
+# worker that ran part of it would measure the corpus again.
+pytestmark = pytest.mark.xdist_group("performance")
+
 
 @pytest.fixture(scope="module")
 def measured(tmp_path_factory) -> dict[str, dict[str, int]]:

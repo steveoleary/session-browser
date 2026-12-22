@@ -17,8 +17,9 @@ import sys
 from pathlib import Path
 
 import pytest
+from xdist import is_xdist_worker
 
-from session_browser import resume
+from session_browser import resume, transcript
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -90,6 +91,15 @@ def _named(method, **defaults):
         return method(self, *args, **{**defaults, **kwargs})
 
     return call
+
+
+@pytest.fixture
+def worker_processes(request, monkeypatch):
+    """Lets the app start worker processes in a parallel run too. It refuses to
+    when the main module is no file, which is so in every xdist worker, though
+    processes start from one perfectly well."""
+    if is_xdist_worker(request):
+        monkeypatch.setattr(transcript, "_process_pool_usable", lambda: True)
 
 
 @pytest.fixture

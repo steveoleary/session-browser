@@ -23,12 +23,15 @@ drifts. Edit `AGENTS.md`.
 
 ```bash
 source .venv/bin/activate
-python -m pytest session_browser/ -q
+python -m pytest session_browser/ -q -n 6 --dist loadgroup
 ```
 
-The whole suite takes about 2 minutes (1,196 tests, 2026-11-14) — right at an
-agent harness's default 2-minute command timeout, which kills it with exit 137 and
-no output. Run it in the background or with a longer timeout.
+The whole suite takes about 45 seconds that way (1,790 tests, 2026-12-22).
+Without `-n` it runs one test at a time and takes several minutes, past an agent
+harness's default 2-minute command timeout, which kills it with exit 137 and no
+output. `--dist loadgroup` keeps `test_performance.py` on one worker; without it
+every worker that got a part of that file would measure the whole corpus again.
+For one file or one test, leave both off: starting the workers takes longer.
 
 ## Linting
 
