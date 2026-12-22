@@ -8,6 +8,7 @@ apart:
     call_scripts(tool, text)   the shell scripts one call ran, as text
     split_script(script)       the commands in one script, in source order
     call_commands(tool, text)  both, for a caller that wants only commands
+    script_paths(script, cwd)  what each word of a script names, as a path
 
 Each command is a :class:`ShellCommand`: its words unquoted, and its own source
 text. Nothing is executed and nothing is expanded -- ``$HOME/bin/frob`` stays
@@ -23,9 +24,10 @@ at ``_MAX_DEPTH``.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 # How deep nested commands are followed. Real scripts stop at four or five;
@@ -374,11 +376,15 @@ class _Splitter:
         commands: list[ShellCommand] = []
         for slot in self.out:
             for item in slot:
-                if type(item) is _Splitter:
+                if isinstance(item, _Splitter):
                     commands += item.split()
                 else:
                     commands.append(item)
         return commands
+
+    def _nested_script(self, script: str) -> _Splitter:
+        """A script that this one hands to another shell."""
+        return _Splitter(script, self.depth)
 
     # -- the command level --------------------------------------------------
 
@@ -563,7 +569,7 @@ class _Splitter:
         if self.depth < _MAX_DEPTH:
             for i in range(first, last):
                 self.out[i] = []
-            slot.append(_Splitter(script, self.depth))
+            slot.append(self._nested_script(script))
 
     def _redirect(self, command: _Pending) -> None:
         s, start = self.s, self.i
@@ -604,7 +610,7 @@ class _Splitter:
             else:
                 end = n
             if is_script and self.depth < _MAX_DEPTH:
-                self.out.append([_Splitter(s[start:end], self.depth)])
+                self.out.append([self._nested_script(s[start:end])])
 
     def _case_header(self) -> int:
         self._skip(_BLANK)
@@ -855,7 +861,7 @@ class _Splitter:
             inner = _BACKTICK_ESCAPE.sub(r"\1", m.group())
             if quoted:
                 inner = inner.replace('\\"', '"')
-            self.out.append([_Splitter(inner, self.depth)])
+            self.out.append([self._nested_script(inner)])
         return s[start : self.i]
 
 
@@ -905,6 +911,91 @@ def _ansi_char(m: re.Match[str]) -> str:
     if m[4] is not None:
         return chr(int(m[4], 8) & 0xFF)
     return _ANSI_CHARS.get(m[5], m[5] if m[5] in "\\'\"?" else "\\" + m[5])
+
+
+# ---------------------------------------------------------------------------
+# The paths a script names
+# ---------------------------------------------------------------------------
+
+_HOME = re.compile(r"(?:~|\$HOME|\$\{HOME\})(?=/|\Z)")
+
+
+def resolve_path(word: str, cwd: str | None) -> str | None:
+    """*word* as an absolute path, read from *cwd*; None when it cannot be
+    one. Only the home directory is expanded."""
+    m = _HOME.match(word)
+    if m is not None:
+        word = os.path.expanduser("~") + word[m.end() :]
+    elif not word.startswith("/"):
+        if not cwd:
+            return None
+        word = os.path.join(cwd, word)
+    # Longer than any system takes: a sentence, or a script that says cd a
+    # thousand times over.
+    return os.path.normpath(word) if len(word) <= 4096 else None
+
+
+def script_paths(script: str, cwd: str | None) -> Iterator[str]:
+    """What each word of *script* names when it is read as a path.
+
+    Every word counts, whatever it is there for: an argument, a redirect's
+    target, what a loop goes over, the value in ``--flag=x`` or ``ROOT=x``. So
+    most of what comes out is no path at all (``/dir/--verbose``), and the
+    caller looks for the one it wants. A relative word is read from *cwd*, or
+    from where a ``cd`` before it in the script went. Left out: a heredoc's
+    body, and the bare name of a command, which is looked up on PATH.
+    """
+    reader = _WordReader(script, 0)
+    reader.where = cwd
+    reader.split()
+    for word, where in reader.words:
+        for part in (word, word.partition("=")[2]):
+            if part and (path := resolve_path(part, where)) is not None:
+                yield path
+
+
+class _WordReader(_Splitter):
+    """The same pass, keeping each word with the directory it was read in.
+
+    A class of its own so that ``--command``, which wants commands and reads
+    far more scripts, pays nothing for it.
+    """
+
+    def __init__(self, script: str, depth: int):
+        super().__init__(script, depth)
+        self.words: list[tuple[str, str | None]] = []
+        self.where: str | None = None
+
+    def _nested_script(self, script: str) -> _Splitter:
+        inner = _WordReader(script, self.depth)
+        inner.words, inner.where = self.words, self.where
+        return inner
+
+    def _commands(self, closer: str) -> None:
+        where = self.where
+        super()._commands(closer)
+        if closer:
+            self.where = where  # a subshell's cd ends with it
+
+    def _word(self) -> str | None:
+        word = super()._word()
+        if word:
+            self.words.append((word, self.where))
+        return word
+
+    def _finish(self, command: _Pending) -> _Pending:
+        fresh = super()._finish(command)
+        if command.words:
+            argv = self.out[command.slot][0].argv
+            if argv[0] and "/" not in argv[0]:
+                at = len(self.words) - 1
+                while self.words[at][0] != argv[0]:
+                    at -= 1
+                del self.words[at]
+            if argv[0] == "cd":
+                to = next((w for w in argv[1:] if w == "-" or w[:1] != "-"), "~")
+                self.where = None if to == "-" else resolve_path(to, self.where)
+        return fresh
 
 
 # ---------------------------------------------------------------------------
@@ -1047,6 +1138,13 @@ def _codex_scripts(source: str) -> list[str]:
         elif before in ("[", ",", "=") or (before == "(" and earlier in own):
             found.append((word, False))
     return [word for word, handed in found if handed or by_name]
+
+
+def js_strings(source: str) -> Iterator[str]:
+    """Every string a piece of JavaScript holds, unescaped."""
+    for m in _JS_TOKEN.finditer(source):
+        if m.lastgroup in _JS_STRINGS:
+            yield _js_unescape(m[m.lastgroup])
 
 
 def _js_unescape(text: str) -> str:

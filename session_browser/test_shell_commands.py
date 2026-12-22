@@ -11,8 +11,11 @@ import pytest
 from session_browser.shell_commands import (
     ShellCommand,
     _Splitter,
+    _WordReader,
     call_commands,
     call_scripts,
+    js_strings,
+    script_paths,
     split_script,
 )
 
@@ -320,6 +323,90 @@ class TestAfter:
         assert split_script("frob -C /p log")[0].after(["frob", "log"]) is None
 
 
+class TestScriptPaths:
+    @pytest.fixture(autouse=True)
+    def home(self, monkeypatch):
+        monkeypatch.setenv("HOME", "/home/me")
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            "cat /a/proj/x",
+            "cat proj/x ./proj/x",
+            "cat 'proj/x'",
+            "frob --at=/a/proj/x",
+            "AT=proj/x frob",
+            "AT=/a/proj/x",
+            "frob > proj/x",
+            "frob 2>>/a/proj/x",
+            "frob &>proj/x; ls",
+            "for f in y /a/proj/x; do cat $f; done",
+            "all=(y /a/proj/x)",
+            "[[ -e /a/proj/x ]]",
+            "/a/proj/x --version",
+            "timeout 9 proj/x",
+            "echo $(cat proj/x)",
+            'bash -c "cat proj/x"',
+            "cd proj && cat x",
+            "cd /; cd a/proj; cat x",
+            "cd /a/b/c && cat ../../proj/x",
+            'cd "/a/proj"\ncat ./x',
+            "(cd /b; ls); cat proj/x",
+            "n=$(cd /b && ls); cat proj/x",
+            "bash -c 'cd /b'; cat proj/x",
+            "bash <<EOF\ncat proj/x\nEOF",
+        ],
+    )
+    def test_a_word_is_read_from_where_the_script_stood(self, script):
+        assert "/a/proj/x" in script_paths(script, "/a")
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            "cat > y <<EOF\n/a/proj/x\nEOF",
+            "echo 'see /a/proj/x'",
+            "cd /b && cat proj/x",
+            "cd; cat proj/x",
+            "cd - && cat proj/x",
+            "ssh box 'cat /a/proj/x'",
+            "# /a/proj/x",
+        ],
+    )
+    def test_what_names_no_such_path(self, script):
+        assert "/a/proj/x" not in script_paths(script, "/a")
+
+    def test_home_is_expanded_and_nothing_else(self):
+        script = "ls ~ ~/b $HOME/c ${HOME}/d ~you/e $HOMEY/f"
+        assert list(script_paths(script, "/a")) == [
+            *("/home/me", "/home/me/b", "/home/me/c", "/home/me/d"),
+            *("/a/~you/e", "/a/$HOMEY/f"),
+        ]
+        assert list(script_paths("cd && cat x", "/a")) == ["/home/me/x"]
+
+    def test_a_relative_word_needs_a_directory(self):
+        assert list(script_paths("cat x /b; cd /c; cat y", None)) == [
+            *("/b", "/c", "/c/y"),
+        ]
+
+    def test_the_name_of_a_command_is_no_path(self):
+        assert list(script_paths("frob; sudo -n frob; ls frob", "/a")) == [
+            *("/a/sudo", "/a/-n", "/a/frob"),
+        ]
+
+    def test_it_reads_the_script_as_split_script_does(self):
+        # The reader of paths is the same splitter with its ears open.
+        rnd = random.Random(5)
+        for _ in range(2000):
+            script = "".join(rnd.choices(SHELL_PIECES, k=rnd.randint(1, 40)))
+            assert all(path[0] == "/" for path in script_paths(script, "/a"))
+            assert _WordReader(script, 0).split() == split_script(script)
+
+
+def test_js_strings_are_unescaped():
+    source = r"""const a = "/a\/b", b = 'c\n'; /* "no" */ f(`${a}/d`)"""
+    assert list(js_strings(source)) == ["/a/b", "c\n", "${a}/d"]
+
+
 def codex(javascript: str) -> list[str]:
     return call_scripts("exec", f"exec({javascript}\n)")
 
@@ -535,6 +622,10 @@ JS_PIECES = [
 # fmt: on
 
 
+def _paths(script: str) -> list[str]:
+    return list(script_paths(script, "/a"))
+
+
 class TestHostileInput:
     """A transcript can hold anything. Whatever it is, reading it ends."""
 
@@ -562,14 +653,18 @@ class TestHostileInput:
         assert lines(opened * 12 + "frob a" + ')"' * 12).count("frob a") == 1
         assert len(passes) == 13
 
-    @pytest.mark.parametrize("read", [split_script, codex])
+    def test_a_path_does_not_grow_without_end(self):
+        paths = list(script_paths("cd abc;" * 20_000, "/"))
+        assert max(map(len, paths)) <= 4096
+
+    @pytest.mark.parametrize("read", [split_script, codex, _paths])
     def test_the_work_is_linear(self, read):
         # 50,000 characters of one piece over and over. Each takes well under
         # half a second here; a scan restarted at every piece takes minutes,
         # so the bound can be far too generous for a busy machine and still
         # tell the two apart.
-        pieces = SHELL_PIECES if read is split_script else JS_PIECES
-        head = "" if read is split_script else "exec_command({cmd:q}); const q='x y';"
+        pieces = JS_PIECES if read is codex else [*SHELL_PIECES, "cd a;"]
+        head = "exec_command({cmd:q}); const q='x y';" if read is codex else ""
         for piece in pieces:
             started = time.perf_counter()
             read(head + piece * (50_000 // len(piece)))
