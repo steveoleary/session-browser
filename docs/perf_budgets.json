@@ -4,18 +4,9 @@
     "date": "2026-12-22",
     "python": "3.14",
     "moved": {
-      "loop_opcodes.loop.codex_scripts": "11483 -> 11359 (-1.1%)",
-      "loop_opcodes.loop.split_script": "276654 -> 283854 (+2.6%)"
+      "loop_opcodes.loop.touches": "143734 -> 145224 (+1.0%)"
     },
-    "added": [
-      "cli.messages",
-      "cli.messages.cold",
-      "cli.messages.stateless",
-      "cli.stats.touches",
-      "cli.stats.touches.common",
-      "cli.stats.touches.rare",
-      "loop_opcodes.loop.touches"
-    ]
+    "added": []
   },
   "guards": {
     "cli.search.absent": "A term in no session must cost no parse and no load. Every session's entries are already cached, and the scan of that text -- not the parser, and not a read of the raw transcripts -- answers a miss.",
@@ -1536,6 +1527,6 @@
     "loop.raw_text_may_match": 5824,
     "loop.split_script": 283854,
     "loop.ticking_rows": 11033,
-    "loop.touches": 143734
+    "loop.touches": 145224
   }
 }
