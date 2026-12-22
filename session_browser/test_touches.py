@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -56,6 +57,12 @@ class TestWhatCounts:
             ("shell", {"command": ["ls", "../proj"], "workdir": "."}),
             ("browser", {"steps": [{"args": {"filename": "/Users/test/proj/a.png"}}]}),
             ("Read", {"file_path": "/users/TEST/Proj/a.py"}),
+            ("read", {"filePath": "/Users/test/proj/a.py"}),
+            ("lint", {"paths": ["a.py", "/Users/test/proj/a.py"]}),
+            ("screenshot", {"screenshotPath": "~/proj/a.png"}),
+            ("Workflow", {"scriptPath": "~/proj/a.js"}),
+            ("glob", {"pattern": "*.py", "cwd": "/Users/test/proj"}),
+            ("grep", {"pattern": "x", "path": "a.py", "cwd": "../proj"}),
         ],
     )
     def test_a_field_that_holds_a_path(self, tool, given):
@@ -131,6 +138,8 @@ class TestWhatCounts:
             'tools.exec_command({cmd: "cat proj/x", workdir: "/Users/test"})',
             'tools.exec_command({cmd: "cat ~/proj/x | head"})',
             "tools.view_image({path: `/Users/test/proj/a.png`})",
+            "tools.view_image({path: '~/proj/a.png'})",
+            'const at = "$HOME/proj"; tools.view_image({path: at})',
         ],
     )
     def test_codex_javascript(self, javascript):
@@ -144,6 +153,19 @@ class TestWhatDoesNot:
             TranscriptEntry("user", "look in /Users/test/proj/a.py", ""),
             TranscriptEntry("assistant", "/Users/test/proj", ""),
             TranscriptEntry("tool", "/Users/test/proj/a.py", "", {"kind": "output"}),
+            # What a tool gave back, though it reads as a call would.
+            TranscriptEntry(
+                "tool",
+                '[{"path": "/Users/test/proj/a.py"}]',
+                "",
+                {"kind": "output"},
+            ),
+            TranscriptEntry(
+                "tool",
+                'Read({"file_path": "/Users/test/proj/a.py"})',
+                "",
+                {"kind": "output", "tool": "Read"},
+            ),
             _call("Agent", {"prompt": "Work in /Users/test/proj."}),
             _call("Agent", {"prompt": "/Users/test/proj"}),
             _call("Write", {"file_path": "x", "content": "/Users/test/proj/a.py"}),
@@ -154,6 +176,7 @@ class TestWhatDoesNot:
             _bash("ssh box 'cat ~/proj/a.py'"),
             _call("exec", "text('see /Users/test/proj/a.py for more')"),
             _call("apply_patch", "*** Begin Patch\n*** Add File: x\n+~/proj/a.py\n"),
+            _call("note", "*** Begin Patch\n*** Add File: /Users/test/proj/x\n"),
             _call(
                 "Write",
                 {"content": "*** Begin Patch\n*** Add File: /Users/test/proj/x\n"},
@@ -227,6 +250,7 @@ class TestThePathItself:
         monkeypatch.chdir(tmp_path / "disk" / "proj")
         assert touches(_bash("ls ~/proj/x"), ".")
         assert not touches(_bash("ls ~/x"), ".")
+        assert not touches(_bash(f"ls {tmp_path}/me-old/x"), f"{tmp_path}/disk-old")
         assert touches(_bash("ls ~/x"), f"{tmp_path}/disk")
 
     @pytest.mark.skipif(os.path.realpath("/tmp") == "/tmp", reason="/tmp is no link")
@@ -246,10 +270,17 @@ class TestThePathItself:
         assert touches(_bash("cat '/Users/test/My Proj/x'"), path)
         assert not touches(_bash("echo '/Users/test/My Proj/x is it'"), path)
 
-    def test_a_name_no_scan_can_take(self, sessions):
-        # Ripgrep folds case only in ASCII, so every session is read instead.
-        assert touches(_bash("ls ~/döner/x"), "~/DÖNER")
-        assert PathFilter("~/döner").split(sessions) == ([], [])
+    @pytest.mark.parametrize("name", ["döner", "日本", "ÖÄ"])
+    def test_a_name_beyond_ascii(self, sessions, name):
+        # The scan looks for a run of ASCII in it, "ner". One that has none is
+        # scanned for as it is, and ripgrep folds case only in ASCII, so what
+        # cannot be scanned for has to be read instead.
+        went = sessions[3]
+        _claude(Path(went.content_path), ("Bash", {"command": f"ls ~/{name}/x"}))
+        for path in (f"~/{name}", f"~/{name.swapcase()}"):
+            kept, unread = PathFilter(path).split(sessions)
+            assert [s.id for s in kept] == [went.id]
+            assert unread == []
 
     def test_one_that_holds_home(self):
         # Such a call need not write the last name of the path at all.
@@ -340,6 +371,18 @@ class TestSplit:
         assert [s.id for s in kept] == ["inside"]
         assert [s.id for s in unread] == ["went"]
 
+    def test_one_that_may_not_be_read_is_too(self, sessions):
+        real = transcript.iter_entries
+
+        def refusing(session, warnings):
+            if session.id == "went":
+                raise PermissionError(session.content_path)
+            return real(session, warnings)
+
+        with patch.object(transcript, "iter_entries", refusing):
+            answers = PathFilter("~/proj")._check(sessions)
+        assert answers == [False, None, False, False]
+
     def test_worker_processes_give_the_same_answer(self, sessions):
         real, routed = transcript._map_in_processes, []
 
@@ -426,6 +469,11 @@ class TestNothingFound:
     def test_the_wrong_parent_is_too(self, cli):
         payload = cli("stats", "--touches", "/Users/test/projects/other")
         assert "did you mean '/Users/test/other'?" in payload["warnings"][1]
+
+    def test_the_directory_itself_is_suggested_before_one_below(self, cli, sessions):
+        sessions[1].cwd = "/Users/test/proj"  # discovered after proj/src
+        payload = cli("list", "--touches", "/Users/test/prroj")
+        assert "did you mean '/Users/test/proj'?" in payload["warnings"][1]
 
     def test_a_right_name_is_not_second_guessed(self, cli):
         payload = cli("list", "--touches", "~/proj", "--exclude-cwd", "o")
