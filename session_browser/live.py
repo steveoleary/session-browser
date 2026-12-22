@@ -28,6 +28,10 @@ on Linux): about 2 ms for 840 processes here, 2026-11-24, with no
 subprocess. ``lsof`` runs only when a Codex process exists, for those pids
 alone (13 ms). Any failure marks nothing: a session is never called live, or
 not live, on the strength of a probe that did not work.
+
+On Windows ``windows.py`` answers the same questions but one. There is no
+``lsof`` to say which rollout a Codex holds open, so while a Codex runs that
+was not told which session to resume, its sessions are None.
 """
 
 from __future__ import annotations
@@ -76,9 +80,35 @@ def _program(argv: list[str]) -> str:
     the first is an interpreter."""
     if not argv:
         return ""
+    if sys.platform == "win32":
+        return _windows_program(argv)
     name = os.path.basename(argv[0])
     if name in _INTERPRETERS and len(argv) > 1:
         name = os.path.basename(argv[1])
+    return name if name in _AGENTS else ""
+
+
+# Agents whose script is not named for them, by the npm package it is in.
+_PACKAGES = {"pi-coding-agent": "pi"}
+
+
+def _windows_program(argv: list[str]) -> str:
+    """:func:`_program` for a Windows command line.
+
+    A program there has an extension and either slash in its path. And npm
+    has no links to make: where macOS runs ``node /opt/homebrew/bin/pi``, the
+    ``.cmd`` it writes on Windows runs the package's own script,
+    ``node.exe ...\\@openai\\codex\\bin\\codex.js``. So a script goes by its
+    name less the ``.js``, and Pi's, which is a ``cli.js``, by its package.
+    """
+    from . import windows
+
+    name = windows.program_name(argv[0])
+    if name in _INTERPRETERS:
+        script = next((a for a in argv[1:] if not a.startswith("-")), "")
+        name = windows.program_name(script).removesuffix(".js")
+        for part in script.lower().replace("\\", "/").split("/"):
+            name = _PACKAGES.get(part, name)
     return name if name in _AGENTS else ""
 
 
@@ -90,6 +120,10 @@ def agent_processes() -> list[AgentProcess] | None:
             table = _darwin_processes()
         elif sys.platform.startswith("linux"):
             table = _linux_processes()
+        elif sys.platform == "win32":
+            from . import windows
+
+            table = windows.processes(_CANDIDATE_NAMES)
         else:
             return None
     except Exception as exc:
@@ -184,6 +218,8 @@ def _open_transcripts(pids: Iterable[int]) -> set[str] | None:
     wanted = ",".join(str(p) for p in pids)
     if not wanted:
         return set()
+    if sys.platform == "win32":
+        return None  # no lsof there; see the module docstring
     try:
         result = subprocess.run(
             ["lsof", "-n", "-P", "-Fn", "-p", wanted],
@@ -263,7 +299,13 @@ def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> None:
 
 
 def _names(proc: AgentProcess, s: Session) -> bool:
-    return s.id in proc.argv or bool(s.content_path and s.content_path in proc.argv)
+    if s.id in proc.argv or bool(s.content_path and s.content_path in proc.argv):
+        return True
+    if sys.platform != "win32" or not s.content_path:
+        return False
+    # The same path in another case, or with the other slash, is the same file.
+    path = os.path.normcase(s.content_path)
+    return any(os.path.normcase(arg) == path for arg in proc.argv)
 
 
 def _names_one(proc: AgentProcess, sessions: list[Session]) -> bool:
@@ -293,7 +335,9 @@ def _epoch(stamp: str) -> float | None:
 def _process_places(pids: list[int]) -> dict[int, tuple[str, float]]:
     """{pid: (real path of its working directory, start time)} for *pids*,
     leaving out any that cannot be read. Two subprocesses, run only when an
-    agent placed by its folder is running at all."""
+    agent placed by its folder is running at all; none on Windows."""
+    if sys.platform == "win32":
+        return _windows_places(pids)
     started: dict[int, float] = {}
     try:
         ps = subprocess.run(
@@ -317,6 +361,21 @@ def _process_places(pids: list[int]) -> dict[int, tuple[str, float]]:
     return {
         pid: (folders[pid], begun) for pid, begun in started.items() if pid in folders
     }
+
+
+def _windows_places(pids: list[int]) -> dict[int, tuple[str, float]]:
+    from . import windows
+
+    places = {}
+    for pid in pids:
+        try:
+            place = windows.process_place(pid)
+        except Exception as exc:
+            log.debug("could not read where process %s runs: %s", pid, exc)
+            continue
+        if place is not None:
+            places[pid] = (_realpath(place[0]), place[1])
+    return places
 
 
 def _elapsed_seconds(etime: str) -> int | None:
@@ -367,7 +426,9 @@ def _process_folders(pids: list[int]) -> dict[int, str]:
 
 
 def _realpath(path: str) -> str:
-    return os.path.realpath(path) if path else ""
+    # normcase is what makes two spellings of one Windows path compare equal,
+    # and leaves a path as it is everywhere else.
+    return os.path.normcase(os.path.realpath(path)) if path else ""
 
 
 def is_live(session: Session) -> bool:

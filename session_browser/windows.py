@@ -1,34 +1,105 @@
 """What this package asks of Windows itself: about processes.
 
-Signal 0 is how macOS and Linux ask whether a process is running, and on
-Windows it is worse than missing: ``os.kill(pid, 0)`` there sends CTRL_C_EVENT,
-whose value is 0, to the console instead of asking anything. So the question is
-put to the documented Win32 call, through ctypes, with no dependency and no
+macOS and Linux answer the same questions with signal 0, ``sysctl``, ``/proc``
+and ``lsof``. None of those exist on Windows, and the first of them
+is worse than missing: ``os.kill(pid, 0)`` there sends CTRL_C_EVENT, whose value
+is 0, to the console instead of asking about a process. So each question is put
+to the documented Win32 call, through ctypes, with no dependency and no
 subprocess.
 
 Imported only on Windows, and only by a command that asks: ctypes is a few
-milliseconds of import, and most commands ask nothing here.
+milliseconds of import, and most commands ask nothing here. Every function
+answers "cannot say" (None, or nothing at all) rather than guess, which its
+callers read as marking nothing.
 
-Every function's argtypes and restype are declared before it is called. A
-Windows handle is pointer-sized, ctypes' default return type is a 32-bit int,
-and an undeclared call truncates one silently.
+Two rules keep the calls themselves honest:
+
+- every function's argtypes and restype are declared before it is called. A
+  Windows handle is pointer-sized, ctypes' default return type is a 32-bit int,
+  and an undeclared call truncates one silently;
+- the structures use fixed-width types, not ctypes.wintypes, whose DWORD is 8
+  bytes off Windows. Their layouts can then be checked by a test on any 64-bit
+  machine, which is where this module was written.
 """
 
 from __future__ import annotations
 
 import contextlib
 import ctypes
-from collections.abc import Iterator
-from ctypes import POINTER, byref, c_int32, c_uint32, c_void_p
+import re
+from collections.abc import Collection, Iterator
+from ctypes import POINTER, byref, c_int32, c_size_t, c_uint16, c_uint32, c_void_p
 from functools import lru_cache
 
 _ACCESS_DENIED = 5
+_NO_MORE_FILES = 18
 _STILL_ACTIVE = 259
+_SNAP_PROCESSES = 0x2
+_INVALID_HANDLE = c_void_p(-1).value
+_MAX_PATH = 260
 
 _QUERY_LIMITED_INFORMATION = 0x1000
+_VM_READ = 0x0010
+
+# NtQueryInformationProcess classes. The command line one is from Windows 8.1,
+# and needs no more access than the handle asks for, which is why the command
+# line is not read out of the process's memory the way older tools do it.
+_BASIC_INFORMATION = 0
+_COMMAND_LINE_INFORMATION = 60
+# "Your buffer is too small", in the three spellings NT has for it.
+_TOO_SMALL = frozenset({0xC0000004, 0xC0000023, 0x80000005})
 
 # FILETIME counts 100 ns from 1601.
 _FILETIME_EPOCH = 11_644_473_600
+
+
+class _ProcessEntry(ctypes.Structure):
+    """PROCESSENTRY32W."""
+
+    _fields_ = (
+        ("dwSize", c_uint32),
+        ("cntUsage", c_uint32),
+        ("th32ProcessID", c_uint32),
+        ("th32DefaultHeapID", c_size_t),
+        ("th32ModuleID", c_uint32),
+        ("cntThreads", c_uint32),
+        ("th32ParentProcessID", c_uint32),
+        ("pcPriClassBase", c_int32),
+        ("dwFlags", c_uint32),
+        ("szExeFile", c_uint16 * _MAX_PATH),
+    )
+
+
+class _UnicodeString(ctypes.Structure):
+    """UNICODE_STRING: a length in bytes, not characters, and no terminator."""
+
+    _fields_ = (
+        ("Length", c_uint16),
+        ("MaximumLength", c_uint16),
+        ("Buffer", c_void_p),
+    )
+
+
+class _BasicInformation(ctypes.Structure):
+    """PROCESS_BASIC_INFORMATION."""
+
+    _fields_ = (
+        ("ExitStatus", c_void_p),
+        ("PebBaseAddress", c_void_p),
+        ("AffinityMask", c_void_p),
+        ("BasePriority", c_void_p),
+        ("UniqueProcessId", c_void_p),
+        ("InheritedFromUniqueProcessId", c_void_p),
+    )
+
+
+# Where a 64-bit process keeps its working directory: the PEB's pointer to the
+# process parameters, and CurrentDirectory.DosPath inside those. winternl.h
+# declares the first, and places ImagePathName at 0x60 in the second, two
+# fields after this one. They have not moved since 64-bit Windows began, and
+# psutil and Process Explorer read them the same way.
+_PEB_PARAMETERS = 0x20
+_PARAMETERS_CURRENT_DIRECTORY = 0x38
 
 
 def _declare(dll, name: str, restype, *argtypes) -> None:
@@ -46,6 +117,50 @@ def _kernel32():
     _declare(dll, "CloseHandle", c_int32, c_void_p)
     _declare(dll, "GetExitCodeProcess", c_int32, c_void_p, POINTER(c_uint32))
     _declare(dll, "GetProcessTimes", c_int32, c_void_p, *[POINTER(c_uint32 * 2)] * 4)
+    _declare(dll, "IsWow64Process", c_int32, c_void_p, POINTER(c_int32))
+    _declare(dll, "CreateToolhelp32Snapshot", c_void_p, c_uint32, c_uint32)
+    _declare(dll, "Process32FirstW", c_int32, c_void_p, POINTER(_ProcessEntry))
+    _declare(dll, "Process32NextW", c_int32, c_void_p, POINTER(_ProcessEntry))
+    _declare(
+        dll,
+        "ReadProcessMemory",
+        c_int32,
+        c_void_p,
+        c_void_p,
+        c_void_p,
+        c_size_t,
+        POINTER(c_size_t),
+    )
+    _declare(dll, "LocalFree", c_void_p, c_void_p)
+    return dll
+
+
+@lru_cache(maxsize=1)
+def _ntdll():
+    dll = ctypes.WinDLL("ntdll")
+    _declare(
+        dll,
+        "NtQueryInformationProcess",
+        c_int32,
+        c_void_p,
+        c_int32,
+        c_void_p,
+        c_uint32,
+        POINTER(c_uint32),
+    )
+    return dll
+
+
+@lru_cache(maxsize=1)
+def _shell32():
+    dll = ctypes.WinDLL("shell32", use_last_error=True)
+    _declare(
+        dll,
+        "CommandLineToArgvW",
+        POINTER(ctypes.c_wchar_p),
+        ctypes.c_wchar_p,
+        POINTER(c_int32),
+    )
     return dll
 
 
@@ -91,6 +206,87 @@ def pid_running(pid: int, begun_by: float | None = None) -> bool:
     return begun_by is None or started is None or started <= begun_by + 60
 
 
+def processes(wanted: Collection[str]) -> list[tuple[int, list[str]]]:
+    """(pid, arguments) of every process whose program is one of *wanted*.
+
+    One this user may not look into is listed under its program's name alone:
+    that it is running is known, and what it was told to do is not. Raises
+    OSError when the process table cannot be read at all.
+    """
+    found = []
+    for pid, exe in _process_names():
+        if program_name(exe) in wanted:
+            found.append((pid, _arguments(pid) or [exe]))
+    return found
+
+
+def program_name(path: str) -> str:
+    """The bare name a program is known by: its file's, lowercased, less the
+    extension a program has on Windows and nowhere else."""
+    name = re.split(r"[\\/]", path)[-1].lower()
+    for extension in (".exe", ".cmd", ".bat", ".ps1"):
+        name = name.removesuffix(extension)
+    return name
+
+
+def _process_names() -> Iterator[tuple[int, str]]:
+    kernel32 = _kernel32()
+    snapshot = kernel32.CreateToolhelp32Snapshot(_SNAP_PROCESSES, 0)
+    if snapshot in (None, _INVALID_HANDLE):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        entry = _ProcessEntry(dwSize=ctypes.sizeof(_ProcessEntry))
+        more = kernel32.Process32FirstW(snapshot, byref(entry))
+        while more:
+            raw = bytes(entry.szExeFile).decode("utf-16-le", "replace")
+            yield entry.th32ProcessID, raw.partition("\0")[0]
+            more = kernel32.Process32NextW(snapshot, byref(entry))
+        # The walk ends by failing, and only this failure is the end. Any
+        # other leaves a table cut short, and an agent missing from that would
+        # be reported as not running.
+        if (error := ctypes.get_last_error()) != _NO_MORE_FILES:
+            raise ctypes.WinError(error)
+    finally:
+        kernel32.CloseHandle(snapshot)
+
+
+def _arguments(pid: int) -> list[str]:
+    """The arguments of *pid*, split as it splits them itself, or []."""
+    with _opened(pid, _QUERY_LIMITED_INFORMATION) as handle:
+        line = _command_line(handle) if handle else ""
+    if not line:
+        return []  # CommandLineToArgvW answers "" with THIS program's path
+    count = c_int32()
+    argv = _shell32().CommandLineToArgvW(line, byref(count))
+    if not argv:
+        return []
+    try:
+        return [argv[i] or "" for i in range(count.value)]
+    finally:
+        _kernel32().LocalFree(ctypes.cast(argv, c_void_p))
+
+
+def _command_line(handle: int) -> str:
+    query = _ntdll().NtQueryInformationProcess
+    size = c_uint32(4096)
+    for _ in range(4):  # a second pass at most, unless the line itself grows
+        buffer = ctypes.create_string_buffer(size.value)
+        status = query(
+            handle, _COMMAND_LINE_INFORMATION, buffer, len(buffer), byref(size)
+        )
+        if status & 0xFFFFFFFF in _TOO_SMALL and size.value > len(buffer):
+            continue
+        if status != 0:
+            return ""
+        # The string's own characters follow its header in the same buffer.
+        text = _UnicodeString.from_buffer(buffer)
+        if not text.Buffer:
+            return ""
+        raw = ctypes.string_at(text.Buffer, text.Length)
+        return raw.decode("utf-16-le", "surrogatepass")
+    return ""
+
+
 def _started(handle: int) -> float | None:
     """When a process began, in epoch seconds, or None if it will not say."""
     created, *rest = [(c_uint32 * 2)() for _ in range(4)]
@@ -100,3 +296,51 @@ def _started(handle: int) -> float | None:
         return None
     low, high = created
     return ((high << 32) | low) / 10_000_000 - _FILETIME_EPOCH
+
+
+def process_place(pid: int) -> tuple[str, float] | None:
+    """(working directory, start time in epoch seconds) of *pid*, or None.
+
+    Windows has no call that names another process's directory, so it is read
+    from where that process keeps it. Read only: nothing is written to it, and
+    a process this user may not read, or a 32-bit one, whose directory is kept
+    elsewhere, is None. Were the layout ever to change, what came back would be
+    a string that matches no session's directory, which marks nothing.
+    """
+    if ctypes.sizeof(c_void_p) != 8:
+        return None
+    with _opened(pid, _QUERY_LIMITED_INFORMATION | _VM_READ) as handle:
+        if not handle:
+            return None
+        narrow = c_int32()
+        if not _kernel32().IsWow64Process(handle, byref(narrow)) or narrow.value:
+            return None
+        info = _BasicInformation()
+        if _ntdll().NtQueryInformationProcess(
+            handle, _BASIC_INFORMATION, byref(info), ctypes.sizeof(info), None
+        ):
+            return None
+        started = _started(handle)
+        parameters = _read(handle, info.PebBaseAddress, _PEB_PARAMETERS, c_void_p)
+        if started is None or parameters is None:
+            return None
+        path = _read(
+            handle, parameters.value, _PARAMETERS_CURRENT_DIRECTORY, _UnicodeString
+        )
+        if path is None or not path.Length:
+            return None
+        text = _read(handle, path.Buffer, 0, ctypes.c_char * path.Length)
+        if text is None:
+            return None
+        return text.raw.decode("utf-16-le", "replace"), started
+
+
+def _read(handle: int, base: int | None, offset: int, kind):
+    """A *kind* copied out of another process's memory, or None."""
+    if not base:
+        return None
+    value, got = kind(), c_size_t()
+    ok = _kernel32().ReadProcessMemory(
+        handle, base + offset, byref(value), ctypes.sizeof(value), byref(got)
+    )
+    return value if ok and got.value == ctypes.sizeof(value) else None

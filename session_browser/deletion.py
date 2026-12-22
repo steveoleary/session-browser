@@ -55,6 +55,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -419,6 +420,13 @@ def _pi_running_in(cwd: str) -> bool:
     be that session. A machine without ps or lsof answers no, as the Claude
     check does when there is no marker to read.
     """
+    if sys.platform == "win32":
+        running = [p.pid for p in live.agent_processes() or () if p.agent == "pi"]
+        places = live._process_places(running)
+        want = live._realpath(cwd)
+        # One whose directory Windows will not give may be in this one, and
+        # closing a pi costs less than a session half deleted.
+        return any(pid not in places or places[pid][0] == want for pid in running)
     try:
         ps = subprocess.run(
             ["ps", "-axo", "pid=,args="],

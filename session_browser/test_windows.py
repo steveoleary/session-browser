@@ -13,16 +13,21 @@ import ast
 import ctypes
 import io
 import json
+import ntpath
 import os
+import re
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 
 import pytest
 
-from session_browser import discovery, launch, windows
+from session_browser import deletion, discovery, launch, live, windows
+from session_browser.discovery import Session
+from session_browser.live import fill_live
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -284,7 +289,8 @@ class _Call:
         return self._answer(*args)
 
 
-_LOADERS = ("_kernel32",)
+_LOADERS = ("_kernel32", "_ntdll", "_shell32")
+_SNAPSHOT = 9999
 
 
 class FakeWindows:
@@ -297,6 +303,7 @@ class FakeWindows:
     def __init__(self, monkeypatch, processes=()):
         self.processes = {p["pid"]: p for p in processes}
         self.error = 0
+        self.walk_ends_with = 18  # ERROR_NO_MORE_FILES
         self.open_handles = set()
         self.dlls = {}
         # Loaded once per process, so each fake gets a loader of its own.
@@ -335,11 +342,70 @@ class _FakeDll:
             created._obj[0], created._obj[1] = ticks & 0xFFFFFFFF, ticks >> 32
             return 1
 
+        def snapshot(flags, pid):
+            world.open_handles.add(_SNAPSHOT)
+            world.walk = iter(world.processes.values())
+            return _SNAPSHOT
+
+        def next_process(handle, entry):
+            process = next(world.walk, None)
+            if process is None:
+                world.error = world.walk_ends_with
+                return 0
+            name = (process["exe"] + "\0").encode("utf-16-le")
+            entry._obj.th32ProcessID = process["pid"]
+            ctypes.memmove(
+                ctypes.addressof(entry._obj) + windows._ProcessEntry.szExeFile.offset,
+                name,
+                len(name),
+            )
+            return 1
+
+        def query(handle, kind, out, size, needed):
+            process = world.processes[handle]
+            if kind == 0:
+                out._obj.PebBaseAddress = process["peb"]
+                return 0
+            assert kind == 60
+            line = process["line"].encode("utf-16-le")
+            header = ctypes.sizeof(windows._UnicodeString)
+            needed._obj.value = header + len(line)
+            if size < header + len(line):
+                return ctypes.c_int32(0xC0000004).value
+            at = ctypes.addressof(out)
+            text = windows._UnicodeString(len(line), len(line), at + header)
+            ctypes.memmove(at, ctypes.byref(text), header)
+            ctypes.memmove(at + header, line, len(line))
+            return 0
+
+        def split(line, count):
+            words = [a or b for a, b in re.findall(r'"([^"]*)"|(\S+)', line)]
+            count._obj.value = len(words)
+            return (ctypes.c_wchar_p * len(words))(*words)
+
+        def read(handle, base, out, size, got):
+            # The "other process" is this one, so its addresses can be read.
+            ctypes.memmove(ctypes.addressof(out._obj), base, size)
+            got._obj.value = size
+            return 1
+
+        def narrow(handle, out):
+            out._obj.value = world.processes[handle].get("32-bit", 0)
+            return 1
+
         self._answers = {
             "OpenProcess": world.open_process,
             "CloseHandle": lambda handle: world.open_handles.discard(handle) or 1,
             "GetExitCodeProcess": exit_code,
             "GetProcessTimes": times,
+            "CreateToolhelp32Snapshot": snapshot,
+            "Process32FirstW": next_process,
+            "Process32NextW": next_process,
+            "NtQueryInformationProcess": query,
+            "CommandLineToArgvW": split,
+            "LocalFree": lambda address: None,
+            "IsWow64Process": narrow,
+            "ReadProcessMemory": read,
         }
 
     def __getattr__(self, name):
@@ -428,3 +494,180 @@ def test_a_pid_is_running_on_this_machine():
 def test_a_process_begun_after_the_record_does_not_count():
     assert discovery.pid_running(os.getpid(), begun_by=time.time())
     assert not discovery.pid_running(os.getpid(), begun_by=1_000_000_000.0)
+
+
+NODE = r"C:\Program Files\nodejs\node.exe"
+NPM = r"C:\Users\test\AppData\Roaming\npm\node_modules"
+
+
+@pytest.mark.parametrize(
+    ("argv", "agent"),
+    [
+        ([r"C:\Users\test\bin\codex.exe", "resume", "x"], "codex"),
+        (["CODEX.EXE"], "codex"),
+        (["codex"], "codex"),
+        (["C:/tools/opencode.exe", "-s", "ses_1"], "opencode"),
+        # npm's .cmd files run the package's script by its own path.
+        ([NODE, NPM + r"\@openai\codex\bin\codex.js", "resume", "x"], "codex"),
+        ([NODE, NPM + r"\opencode-ai\bin\opencode"], "opencode"),
+        ([NODE, NPM + r"\@frob\pi-coding-agent\dist\cli.js", "--session", "x"], "pi"),
+        (["node", "--no-warnings", NPM + r"\pi-coding-agent\dist\cli.js"], "pi"),
+        ([r"C:\bun\bun.exe", r"C:\x\pi"], "pi"),
+        ([NODE, NPM + r"\frob\dist\cli.js"], ""),
+        ([NODE], ""),
+        ([r"C:\Windows\System32\cmd.exe", "/c", "codex.cmd"], ""),
+        (["notepad.exe", "pi"], ""),
+        ([], ""),
+    ],
+)
+def test_the_agent_a_windows_command_line_runs(argv, agent, monkeypatch):
+    monkeypatch.setattr(live.sys, "platform", "win32")
+    assert live._program(argv) == agent
+
+
+def test_the_structures_are_laid_out_as_windows_has_them():
+    # Sizes and offsets from the 64-bit SDK headers, tlhelp32.h and winternl.h.
+    entry = windows._ProcessEntry
+    assert ctypes.sizeof(entry) == 568
+    assert entry.th32ProcessID.offset == 8
+    assert entry.th32DefaultHeapID.offset == 16
+    assert entry.szExeFile.offset == 44
+    assert ctypes.sizeof(windows._UnicodeString) == 16
+    assert windows._UnicodeString.Buffer.offset == 8
+    assert ctypes.sizeof(windows._BasicInformation) == 48
+    assert windows._BasicInformation.PebBaseAddress.offset == 8
+
+
+class TestLiveOnWindows:
+    STARTED = datetime(2026, 12, 1, 10, 0, tzinfo=UTC).timestamp()
+
+    @pytest.fixture
+    def world(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(live.sys, "platform", "win32")
+        monkeypatch.setattr(
+            live.subprocess, "run", lambda *a, **k: pytest.fail("no ps or lsof there")
+        )
+        world = FakeWindows(monkeypatch)
+        world.folder = tmp_path
+        yield world
+        assert world.open_handles == set()
+
+    def _add(self, world, pid, exe, line, folder=None, **more):
+        """A process, with its directory laid out in memory as Windows does."""
+        process = {"pid": pid, "exe": exe, "line": line, "started": self.STARTED}
+        if folder is not None:
+            text = ctypes.create_string_buffer(str(folder).encode("utf-16-le"))
+            size = len(text) - 1
+            parameters = ctypes.create_string_buffer(0x100)
+            at = windows._UnicodeString(size, size, ctypes.addressof(text))
+            ctypes.memmove(ctypes.addressof(parameters) + 0x38, ctypes.byref(at), 16)
+            peb = ctypes.create_string_buffer(0x100)
+            pointer = ctypes.c_void_p(ctypes.addressof(parameters))
+            ctypes.memmove(ctypes.addressof(peb) + 0x20, ctypes.byref(pointer), 8)
+            process["peb"] = ctypes.addressof(peb)
+            process["keep"] = (text, parameters, peb)
+        world.processes[pid] = process | more
+
+    def _session(self, sid, provider="codex", **fields):
+        return Session(id=sid, provider=provider, **fields)
+
+    def test_a_session_named_on_a_command_line_is_live(self, world):
+        long_prompt = "x" * 9000  # past the first buffer the line is read into
+        self._add(world, 4, "System", "", denied=True)
+        self._add(
+            world, 8, "codex.exe", rf'"C:\a b\codex.exe" resume cx-1 {long_prompt}'
+        )
+        self._add(world, 12, "explorer.exe", "explorer.exe cx-2")
+        sessions = [self._session("cx-1"), self._session("cx-2")]
+        fill_live(sessions)
+        # cx-2 may be what a codex holds that names nothing. None says so.
+        assert [s.live for s in sessions] == [True, None]
+
+    def test_a_transcript_is_named_whatever_its_case_and_slashes(
+        self, world, monkeypatch
+    ):
+        monkeypatch.setattr(live.os.path, "normcase", ntpath.normcase)
+        path = r"C:\Users\Test\.pi\agent\sessions\--C--w--\p1.jsonl"
+        spelled = "c:/users/test/.pi/agent/sessions/--C--w--/p1.jsonl"
+        self._add(world, 8, "node.exe", rf"node C:\pi --session {spelled}")
+        s = self._session("0199-p", "pi", content_path=path)
+        fill_live([s])
+        assert s.live is True
+
+    def test_no_process_of_an_agent_means_none_of_its_sessions_is_live(self, world):
+        self._add(world, 8, "node.exe", r"node C:\frob\main.js")
+        sessions = [self._session("cx-1"), self._session("p", "pi")]
+        fill_live(sessions)
+        assert [s.live for s in sessions] == [False, False]
+
+    def test_an_agent_that_may_not_be_looked_into_is_still_running(self, world):
+        self._add(world, 8, "codex.exe", "codex.exe resume cx-1", denied=True)
+        s = self._session("cx-1")
+        fill_live([s])
+        assert s.live is None
+
+    def test_a_pi_that_names_nothing_is_placed_by_its_folder(self, world):
+        self._add(world, 8, "node.exe", r"node C:\bin\pi", world.folder)
+        here, before, elsewhere = (
+            self._session("a", "pi", cwd=str(world.folder), updated_at=at)
+            for at in ("2026-12-01T10:05:00Z", "2026-12-01T09:00:00Z", "")
+        )
+        elsewhere.cwd, elsewhere.updated_at = "/elsewhere", here.updated_at
+        fill_live([here, before, elsewhere])
+        assert [s.live for s in (here, before, elsewhere)] == [True, None, None]
+
+    def test_a_folder_that_cannot_be_read_marks_nothing(self, world):
+        # A 32-bit process keeps its directory somewhere else.
+        self._add(world, 8, "opencode.exe", "opencode", world.folder, **{"32-bit": 1})
+        s = self._session(
+            "a", "opencode", cwd=str(world.folder), updated_at="2026-12-01T10:05:00Z"
+        )
+        fill_live([s])
+        assert s.live is None
+
+    def test_a_process_table_cut_short_marks_nothing(self, world):
+        self._add(world, 8, "explorer.exe", "explorer.exe")
+        world.walk_ends_with = 8  # ERROR_NOT_ENOUGH_MEMORY, not the end
+        s = self._session("cx-1")
+        fill_live([s])
+        assert s.live is None
+
+    def test_a_pi_transcript_is_not_deleted_under_a_pi_that_may_hold_it(self, world):
+        elsewhere = world.folder / "elsewhere"
+        elsewhere.mkdir()
+        assert not deletion._pi_running_in(str(world.folder))
+        self._add(world, 8, "node.exe", r"node C:\bin\pi", elsewhere)
+        assert not deletion._pi_running_in(str(world.folder))
+        self._add(world, 12, "node.exe", r"node C:\bin\pi", world.folder)
+        assert deletion._pi_running_in(str(world.folder))
+        del world.processes[12]
+        self._add(world, 16, "pi.exe", "pi", denied=True)
+        assert deletion._pi_running_in(str(world.folder))
+
+
+def test_live_marks_nothing_when_windows_cannot_be_asked(monkeypatch):
+    monkeypatch.setattr(live.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "WinDLL", None, raising=False)
+    s = Session(id="cx-1", provider="codex")
+    fill_live([s])
+    assert s.live is None
+
+
+@windows_only
+def test_a_real_process_says_what_it_runs_and_where(tmp_path):
+    words = ["wombat burrow", 'a "quoted" one', "back\\slash\\", "…", ""]
+    before = time.time()
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", *words], cwd=tmp_path
+    )
+    try:
+        name = windows.program_name(sys.executable)
+        table = dict(windows.processes({name}))
+        assert table[child.pid][-len(words) :] == words
+        folder, started = windows.process_place(child.pid)
+        assert os.path.samefile(folder, tmp_path)
+        assert before - 5 < started < time.time() + 5
+    finally:
+        child.kill()
+        child.wait()
+    assert child.pid not in dict(windows.processes({name}))

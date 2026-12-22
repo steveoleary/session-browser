@@ -244,8 +244,8 @@ class TestFillLive:
 
 
 @pytest.mark.skipif(
-    sys.platform != "darwin" and not sys.platform.startswith("linux"),
-    reason="the process table is read on macOS and Linux only",
+    not sys.platform.startswith(("darwin", "linux", "win32")),
+    reason="the process table is read on macOS, Linux and Windows only",
 )
 def test_the_real_process_table_can_be_read():
     # To check the probe against a real process by hand, run a compiled
