@@ -83,14 +83,15 @@ _START_SLACK = 2.0
 # and only link "codex" to it, and a process table gives the file's own name.
 # Linux cuts that name at 15 characters.
 _BUILT_FOR = re.compile(r"-(?:x86_64|aarch64)(?:-.*)?\Z")
-# The same goes for the OpenCode that its desktop app brings.
-_BUNDLED_AS = {"opencode-cli": "opencode"}
+# Two more names that an agent goes by: the OpenCode that its desktop app
+# brings, and a Pi that another program runs, which calls itself so.
+_ALSO_NAMED = {"opencode-cli": "opencode", "pi-rpc": "pi"}
 
 
 def bare_name(program: str) -> str:
     """The name an agent goes by, of *program*, the name of its file."""
     name = _BUILT_FOR.sub("", program)
-    return _BUNDLED_AS.get(name, name)
+    return _ALSO_NAMED.get(name, name)
 
 
 @dataclass(frozen=True)
