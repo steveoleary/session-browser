@@ -105,7 +105,7 @@ class TestClaudeDelete:
 
     def test_a_marker_left_by_a_dead_process_does_not_block(self, home):
         session = _claude_session(home)
-        dead = subprocess.Popen(["true"])
+        dead = subprocess.Popen([sys.executable, "-c", ""])
         dead.wait()
         markers = home / ".claude" / "sessions"
         markers.mkdir()
@@ -122,22 +122,38 @@ class TestClaudeDelete:
             deletion.plan_delete(stray, [])
 
 
+def _fake_cli(bindir: Path, name: str, body: str) -> None:
+    """A command *name* in *bindir* that runs *body*, which is Python: a
+    script on macOS and Linux, and on Windows the kind of ``.cmd`` npm makes."""
+    bindir.mkdir()
+    if sys.platform == "win32":
+        (bindir / f"{name}.py").write_text(body)
+        (bindir / f"{name}.cmd").write_text(
+            f'@"{sys.executable}" "%~dp0{name}.py" %*\n'
+        )
+        return
+    script = bindir / name
+    script.write_text(f"#!{sys.executable}\n{body}")
+    script.chmod(0o755)
+
+
 @pytest.fixture
 def fake_codex(tmp_path, monkeypatch):
     """A ``codex`` on PATH that records its argv and does what the real one
     was measured to do to the rollout file, steered by environment."""
     bindir = tmp_path / "bin"
-    bindir.mkdir()
     log = tmp_path / "codex-argv"
-    script = bindir / "codex"
-    script.write_text(
-        "#!/bin/sh\n"
-        f'echo "$@" >> "{log}"\n'
-        '[ -n "$FAKE_CODEX_FAIL" ] && { echo "no such thread" >&2; exit 1; }\n'
-        '[ -z "$FAKE_CODEX_KEEP" ] && /bin/rm -f "$FAKE_CODEX_ROLLOUT"\n'
-        'echo "Deleted session $3."\n'
+    _fake_cli(
+        bindir,
+        "codex",
+        "import os, sys\n"
+        f"print(*sys.argv[1:], file=open({str(log)!r}, 'a'))\n"
+        "if os.environ.get('FAKE_CODEX_FAIL'):\n"
+        "    sys.exit('no such thread')\n"
+        "if not os.environ.get('FAKE_CODEX_KEEP'):\n"
+        "    os.unlink(os.environ['FAKE_CODEX_ROLLOUT'])\n"
+        "print('Deleted session ' + sys.argv[3] + '.')\n",
     )
-    script.chmod(0o755)
     monkeypatch.setenv("PATH", str(bindir))
     rollout = tmp_path / "rollout.jsonl"
     rollout.write_text("{}\n")
@@ -240,22 +256,23 @@ def fake_grok(home, monkeypatch):
     """A ``grok`` on PATH that records its argv and, like grok 1.0.92's
     ``sessions delete``, removes the session's directory."""
     bindir = home / "bin"
-    bindir.mkdir()
     log = home / "grok-argv"
     folder = home / ".grok" / "sessions" / "%2FUsers%2Ftest%2Fproj" / GROK_ID
     folder.mkdir(parents=True)
     (folder / "updates.jsonl").write_text("{}\n")
     neighbour = folder.with_name("01a1d169-0000-7000-8000-000000000001")
     neighbour.mkdir()
-    script = bindir / "grok"
-    script.write_text(
-        "#!/bin/sh\n"
-        f'echo "$@" >> "{log}"\n'
-        '[ -n "$FAKE_GROK_FAIL" ] && { echo "no such session" >&2; exit 1; }\n'
-        f'[ -z "$FAKE_GROK_KEEP" ] && /bin/rm -rf "{folder}"\n'
-        'echo "Deleted session $3"\n'
+    _fake_cli(
+        bindir,
+        "grok",
+        "import os, shutil, sys\n"
+        f"print(*sys.argv[1:], file=open({str(log)!r}, 'a'))\n"
+        "if os.environ.get('FAKE_GROK_FAIL'):\n"
+        "    sys.exit('no such session')\n"
+        "if not os.environ.get('FAKE_GROK_KEEP'):\n"
+        f"    shutil.rmtree({str(folder)!r})\n"
+        "print('Deleted session ' + sys.argv[3])\n",
     )
-    script.chmod(0o755)
     monkeypatch.setenv("PATH", str(bindir))
     session = Session(
         id=GROK_ID, provider="grok", content_path=str(folder / "updates.jsonl")
@@ -324,11 +341,10 @@ def fake_opencode(tmp_path, monkeypatch):
         },
     )
     bindir = tmp_path / "bin"
-    bindir.mkdir()
     log = tmp_path / "opencode-argv"
-    script = bindir / "opencode"
-    script.write_text(
-        f"#!{sys.executable}\n"
+    _fake_cli(
+        bindir,
+        "opencode",
         "import os, sqlite3, sys\n"
         f"open({str(log)!r}, 'a').write(' '.join(sys.argv[1:]))\n"
         "if os.environ.get('FAKE_OPENCODE_FAIL'):\n"
@@ -339,9 +355,8 @@ def fake_opencode(tmp_path, monkeypatch):
         "    c.execute('DELETE FROM session_v2 WHERE id = ? OR parent_id = ?',\n"
         "              (sys.argv[3], sys.argv[3]))\n"
         "    c.commit()\n"
-        "print('Session ' + sys.argv[3] + ' deleted')\n"
+        "print('Session ' + sys.argv[3] + ' deleted')\n",
     )
-    script.chmod(0o755)
     monkeypatch.setenv("PATH", str(bindir))
     with patch("session_browser.discovery.Path.home", return_value=tmp_path):
         yield Session(id=OPENCODE_ID, provider="opencode"), log, db
@@ -486,6 +501,10 @@ class TestPiDelete:
             deletion.plan_delete(Session(id="01", provider="pi"), [])
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows has neither; test_windows.py tries what is asked there",
+)
 def test_pi_running_in_reads_ps_then_lsof(monkeypatch, tmp_path):
     """Only processes whose program is pi are asked about, and a cwd match
     is judged on resolved paths (/tmp vs /private/tmp on macOS)."""
@@ -589,7 +608,7 @@ def test_the_confirmation_names_each_folder_once_and_never_wraps_a_name(home):
     out = io.StringIO()
     # The modal is 100 wide less border and padding; 94 is what is left.
     Console(file=out, width=94).print(ConfirmDelete(plan)._removals())
-    lines = out.getvalue().splitlines()
+    lines = [ln.replace(os.sep, "/") for ln in out.getvalue().splitlines()]
 
     project = "~/.claude/projects/-Users-test/"
     assert [ln for ln in lines if not ln.startswith(" ")] == [

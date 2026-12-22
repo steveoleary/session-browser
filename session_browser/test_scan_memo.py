@@ -118,7 +118,7 @@ class TestMemo:
         side.write_text("{}")
         with_side = scan_memo.signature(str(f), str(side))
         assert with_side[:2] == alone[:2] and with_side[2:] != [-1, -1]
-        with open(f, "a") as fh:
+        with open(f, "a", encoding="utf-8", newline="\n") as fh:
             fh.write("two\n")
         assert scan_memo.signature(str(f), str(side))[:2] != with_side[:2]
 
@@ -227,7 +227,7 @@ class TestClaudeDiscovery:
     def test_only_a_transcript_that_grew_is_read_again(self, home):
         project = _claude_home(home)
         scan_claude()
-        with open(project / "second.jsonl", "a") as fh:
+        with open(project / "second.jsonl", "a", encoding="utf-8", newline="\n") as fh:
             fh.write(_turn("user", "one more thing", "2026-03-05T12:00:00Z") + "\n")
         with patch.object(
             discovery, "_claude_session", wraps=discovery._claude_session
@@ -287,7 +287,7 @@ class TestPiDiscovery:
         project = _pi_home(home)
         scan_pi()
         target = min(project.iterdir())
-        with open(target, "a") as fh:
+        with open(target, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(
                 json.dumps(
                     {

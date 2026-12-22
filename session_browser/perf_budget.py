@@ -2727,6 +2727,12 @@ def measure(root: Path) -> dict[str, dict[str, int]]:
     return measured
 
 
+# Counters a platform has a number of its own for, which the budgets, taken
+# on macOS and the same on Linux, do not hold it to. Windows takes a command
+# line an eighth as long, so ripgrep is started several times where one did.
+PLATFORM_COUNTERS = {"win32": frozenset({"rg_subprocess_calls"})}
+
+
 @dataclass(frozen=True)
 class Breach:
     workload: str
@@ -2754,6 +2760,8 @@ def compare(
         for counter in COUNTERS:
             expected = budgets[name].get(counter)
             actual = measured[name].get(counter, 0)
+            if counter in PLATFORM_COUNTERS.get(sys.platform, ()):
+                continue
             if expected is None:
                 unbudgeted.append(f"{name}.{counter}")
             elif expected != actual:
@@ -2980,7 +2988,12 @@ def loops_enforceable(recorded_python: str | None) -> bool:
     Counts taken on another Python are not evidence of anything here, so they
     are reported as unenforceable rather than compared and failed. This is the
     one place the module tolerates going quiet, and it says so out loud.
+
+    Nor are they on Windows: the standard library's own frames are counted,
+    and its path and subprocess modules are other code there.
     """
+    if sys.platform == "win32":
+        return False
     return recorded_python is None or recorded_python == python_tag()
 
 
@@ -3160,6 +3173,11 @@ def main(argv: list[str] | None = None) -> int:
         "action", choices=("check", "bless", "show"), nargs="?", default="check"
     )
     args = parser.parse_args(argv)
+    if args.action == "bless" and sys.platform == "win32":
+        parser.error(
+            "the budgets are macOS's and Linux's; Windows has other numbers for "
+            "some of them, which would fail there"
+        )
 
     import tempfile
 

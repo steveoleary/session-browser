@@ -43,6 +43,7 @@ from session_browser import (
     launch,
     live,
     paths,
+    perf_budget,
     resume,
     transcript,
     windows,
@@ -1020,7 +1021,7 @@ def test_a_brief_in_a_scratchpad_names_who_wrote_it(path):
     ],
 )
 def test_a_resume_command_for_powershell(cwd, command, monkeypatch):
-    monkeypatch.setattr(resume.sys, "platform", "win32")
+    monkeypatch.setattr(resume, "_POWERSHELL", True)
     assert resume.resume_command("pi", "x-1", cwd) == command
 
 
@@ -1196,3 +1197,22 @@ def test_no_resource_tracker_is_asked_for_on_windows(monkeypatch):
         transcript, "_process_pool_usable", lambda: pytest.fail("asked for a tracker")
     )
     transcript.prepare_worker_processes()
+
+
+# -- The perf gate ------------------------------------------------------------
+
+
+def test_windows_is_held_to_the_budgets_it_shares(monkeypatch):
+    budgets = {"w": dict.fromkeys(perf_budget.COUNTERS, 1)}
+    measured = {"w": budgets["w"] | {"rg_subprocess_calls": 6}}
+    monkeypatch.setattr(perf_budget.sys, "platform", "win32")
+    assert perf_budget.compare(measured, budgets) == ([], [])
+    measured["w"]["transcripts_parsed"] = 2
+    (breach,), _ = perf_budget.compare(measured, budgets)
+    assert breach.counter == "transcripts_parsed"
+    assert not perf_budget.loops_enforceable(perf_budget.python_tag())
+    with pytest.raises(SystemExit):
+        perf_budget.main(["bless"])
+
+    monkeypatch.setattr(perf_budget.sys, "platform", "linux")
+    assert len(perf_budget.compare(measured, budgets)[0]) == 2

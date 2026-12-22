@@ -234,7 +234,7 @@ def _comparison_environment(
     home: Path, current_session_env: Iterable[str]
 ) -> dict[str, str]:
     env = os.environ.copy()
-    env["HOME"] = str(home)
+    env["HOME"] = env["USERPROFILE"] = str(home)  # the second is Windows'
     # Read no user config at all. The ignore file changes what search returns,
     # and a revision that predates it would not apply it, so against a real
     # $HOME with an ignore file every query would mismatch on configuration

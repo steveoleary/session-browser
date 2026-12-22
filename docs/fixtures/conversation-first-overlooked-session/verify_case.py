@@ -17,7 +17,7 @@ EXPECTED = json.loads((FIXTURE_DIR / "expected.json").read_text(encoding="utf-8"
 
 def run_session_browser(*args: str) -> dict:
     env = os.environ.copy()
-    env["HOME"] = str(FIXTURE_HOME)
+    env["HOME"] = env["USERPROFILE"] = str(FIXTURE_HOME)  # the second is Windows'
     env.pop("CLAUDE_CODE_SESSION_ID", None)
     env.pop("CODEX_THREAD_ID", None)
     result = subprocess.run(

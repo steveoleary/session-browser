@@ -63,6 +63,7 @@ from session_browser.transcript import (
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("posix_shell")
 class TestResumeCommand:
     def test_claude(self):
         # No transcript, so no mode: the CLI starts as its config says.
@@ -1792,7 +1793,7 @@ class TestCompressedCodexRollouts:
         if cache == "off":
             monkeypatch.setenv("SESSION_BROWSER_CACHE", "0")
         f = self._rollout(tmp_path)
-        with f.open("a") as fh:
+        with f.open("a", encoding="utf-8", newline="\n") as fh:
             for _ in range(4000):  # incompressible, so the cut falls late
                 record = {"type": "event_msg", "payload": {"type": "agent_message"}}
                 record["payload"]["message"] = os.urandom(48).hex()
@@ -1824,7 +1825,7 @@ class TestCompressedCodexRollouts:
         from session_browser.transcript import codex_fork_base, lineage_ids
 
         f = self._rollout(tmp_path)
-        with f.open("a") as fh:
+        with f.open("a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps({"type": "event_msg", "session_id": "cx-older"}) + "\n")
         z = self._compress(f)
         session = Session(id="cx-z", provider="codex", content_path=str(z))
@@ -2341,6 +2342,7 @@ class TestScanOpencode:
         cmd = resume_command("opencode", "ses_abc123")
         assert cmd == "opencode -s ses_abc123"
 
+    @pytest.mark.usefixtures("posix_shell")
     def test_resume_opencode_with_cwd(self):
         cmd = resume_command("opencode", "ses_abc123", "/Users/test/project")
         assert cmd == "cd /Users/test/project && opencode -s ses_abc123"
@@ -7667,6 +7669,7 @@ class TestWordSearch:
         )
 
         monkeypatch.setenv("HOME", "/home/sam")
+        monkeypatch.setenv("USERPROFILE", "/home/sam")
         turn = ("user", "close the ticket")
         sessions = [
             # The project is a directory ABOVE the working one: a worktree.
@@ -7889,6 +7892,7 @@ class TestUnorderedGlobalSearch:
         self, tmp_path, monkeypatch
     ):
         monkeypatch.setenv("HOME", "/home/sam")
+        monkeypatch.setenv("USERPROFILE", "/home/sam")
         app = SessionBrowser()
         titled = Session(
             id="titled",
@@ -7960,9 +7964,9 @@ def test_a_search_inside_the_running_app_can_use_worker_processes(tmp_path):
     done = subprocess.run(
         [sys.executable, str(script), str(tmp_path / "t.jsonl")],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=120,
         check=False,
-        env={**os.environ, "HOME": str(tmp_path)},
+        env={**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)},
     )
     assert "RESULT 1" in done.stdout, done.stdout + done.stderr

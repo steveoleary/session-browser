@@ -16,6 +16,11 @@ from .discovery import claude_root_session
 
 log = logging.getLogger(__name__)
 
+# Whether a command to paste is for PowerShell, which is what Windows Terminal
+# opens. Its older version has no "&&", and cmd's cd stays on its own drive.
+# Git Bash runs the same line.
+_POWERSHELL = sys.platform == "win32"
+
 # {flags} is the session's own mode, as resume_flags reads it: empty when the
 # transcript records none, so the tool starts in whatever its config says.
 RESUME_PATTERNS: dict[str, str] = {
@@ -186,9 +191,7 @@ def resume_command(
     )
     if not cwd:
         return cmd
-    if sys.platform == "win32":
-        # For PowerShell, the shell Windows Terminal opens: its older half has
-        # no "&&", and cmd's cd stays on its drive. Git Bash runs it too.
+    if _POWERSHELL:
         return "cd '{}'; {}".format(cwd.replace("'", "''"), cmd)
     return f"cd {shlex.quote(cwd)} && {cmd}"
 

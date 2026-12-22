@@ -144,7 +144,7 @@ def test_cli_generation_and_listing_end_to_end(tmp_path):
     gen = subprocess.run(
         [sys.executable, "-m", "session_browser.demo", "--home", str(home)],
         cwd=REPO_ROOT,
-        text=True,
+        encoding="utf-8",
         capture_output=True,
         check=False,
     )
@@ -152,12 +152,12 @@ def test_cli_generation_and_listing_end_to_end(tmp_path):
     assert "Wrote 17 sessions" in gen.stdout
 
     env = os.environ.copy()
-    env["HOME"] = str(home)
+    env["HOME"] = env["USERPROFILE"] = str(home)
     listing = subprocess.run(
         [sys.executable, "-m", "session_browser.app", "list"],
         cwd=REPO_ROOT,
         env=env,
-        text=True,
+        encoding="utf-8",
         capture_output=True,
         check=False,
     )

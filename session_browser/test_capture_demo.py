@@ -25,7 +25,7 @@ def _run(*extra: str, timeout: int = 180) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(SCRIPT), *extra],
         cwd=REPO_ROOT,
-        text=True,
+        encoding="utf-8",
         capture_output=True,
         check=False,
         timeout=timeout,

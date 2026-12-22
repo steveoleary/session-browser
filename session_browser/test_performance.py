@@ -20,6 +20,7 @@ from __future__ import annotations
 import inspect
 import json
 import subprocess
+import sys
 
 import pytest
 
@@ -112,8 +113,9 @@ class TestLoopOpcodeBudgets:
         if not perf_budget.loops_enforceable(recorded_python):
             pytest.skip(
                 f"loop budgets recorded on Python {recorded_python}, running "
-                f"{perf_budget.python_tag()}; opcode counts are interpreter "
-                "specific. Re-bless on this version to enforce them."
+                f"{perf_budget.python_tag()} on {sys.platform}; opcode counts are "
+                "the interpreter's own, and Windows' standard library's. "
+                "Re-bless on a newer Python to enforce them."
             )
         breaches, unbudgeted = perf_budget.compare_loops(loop_counts, budgets)
         report = perf_budget.format_loop_report(

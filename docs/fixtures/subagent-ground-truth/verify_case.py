@@ -152,7 +152,7 @@ def list_sessions(home: Path, provider: str, *, quiet: bool = False) -> list[dic
 def cli_json(home: Path, argv: list[str], *, quiet: bool = False):
     """``session-browser <argv> --format json`` against *home*, parsed."""
     env = os.environ.copy()
-    env["HOME"] = str(home)
+    env["HOME"] = env["USERPROFILE"] = str(home)  # the second is Windows'
     for var in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
         env.pop(var, None)
     result = subprocess.run(

@@ -3775,7 +3775,7 @@ class TestSearchSessionContents:
         sessions = [Session(id="s", provider="claude", content_path=str(f))]
         cache = ContentSearchCache()
         assert search_session_contents(sessions, "second", cache=cache) == set()
-        with f.open("a") as out:
+        with f.open("a", encoding="utf-8", newline="\n") as out:
             out.write(
                 json.dumps({"type": "user", "message": {"content": "second phrase"}})
                 + "\n"

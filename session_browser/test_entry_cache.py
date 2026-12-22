@@ -143,7 +143,7 @@ class TestFingerprint:
         source = tmp_path / "s.jsonl"
         source.write_text("one\n")
         before = entry_cache.locate("claude", "s", str(source))
-        with open(source, "a") as fh:
+        with open(source, "a", encoding="utf-8", newline="\n") as fh:
             fh.write("two\n")
         after = entry_cache.locate("claude", "s", str(source))
         assert before.text != after.text
@@ -210,7 +210,7 @@ class TestFingerprint:
         source.write_text("one\n")
         old = entry_cache.locate("claude", "s", str(source))
         entry_cache.store(old, AWKWARD[:1], [])
-        with open(source, "a") as fh:
+        with open(source, "a", encoding="utf-8", newline="\n") as fh:
             fh.write("two\n")
         new = entry_cache.locate("claude", "s", str(source))
         entry_cache.store(new, AWKWARD[:2], [])
@@ -325,7 +325,7 @@ class TestIterEntries:
     def test_a_transcript_that_grew_is_parsed_again(self, tmp_path):
         session = _claude(tmp_path, "s", "one", "two")
         assert len(list(iter_entries(session, []))) == 2
-        with open(session.content_path, "a") as fh:
+        with open(session.content_path, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps({"type": "user", "message": {"content": "three"}}))
             fh.write("\n")
         assert [e.text for e in iter_entries(session, [])] == ["one", "two", "three"]
@@ -705,7 +705,7 @@ class TestWhatAWarmSearchCosts:
     def test_only_a_changed_session_is_parsed_again(self, tmp_path):
         sessions = [s for s in _corpus(tmp_path) if s.id not in ("gone", "odd")]
         search_sessions(sessions, "anything")
-        with open(sessions[0].content_path, "a") as fh:
+        with open(sessions[0].content_path, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps({"type": "user", "message": {"content": "an emu"}}))
             fh.write("\n")
         with patch.object(

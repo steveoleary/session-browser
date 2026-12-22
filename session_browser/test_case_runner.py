@@ -114,7 +114,7 @@ def test_module_cli_lists_committed_cases_with_accepted_states():
     result = subprocess.run(
         [sys.executable, "-m", "session_browser.case_runner", "cases", "--list"],
         cwd=Path(__file__).resolve().parents[1],
-        text=True,
+        encoding="utf-8",
         capture_output=True,
         check=False,
     )
@@ -133,7 +133,7 @@ def test_module_cli_run_aggregates_synthetic_candidate_results(tmp_path):
     root = Path(__file__).resolve().parents[1]
     subprocess.run(
         ["git", "init", "--quiet", str(tmp_path)],
-        text=True,
+        encoding="utf-8",
         capture_output=True,
         check=True,
     )
@@ -166,7 +166,7 @@ def test_module_cli_run_aggregates_synthetic_candidate_results(tmp_path):
         ],
         cwd=tmp_path,
         env=env,
-        text=True,
+        encoding="utf-8",
         capture_output=True,
         check=False,
     )

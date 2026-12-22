@@ -26,6 +26,7 @@ def _corpus(tmp_path, **kwargs):
 
 def _sessions(monkeypatch, home):
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setattr(
         "pathlib.Path.home", lambda: home, raising=False
     )  # discovery reads Path.home() directly

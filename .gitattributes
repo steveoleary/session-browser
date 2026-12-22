@@ -1,0 +1,4 @@
+# Git for Windows checks text out with "\r\n" unless told not to, as GitHub's
+# runners do. The fixtures are compared byte for byte and the scripts are bash,
+# and neither survives that.
+* text=auto eol=lf

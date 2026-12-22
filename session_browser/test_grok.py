@@ -341,6 +341,7 @@ class TestResume:
             {"ts": "2026-11-12T20:22:00Z", "type": "yolo_toggled", "enabled": not yolo},
         ]
 
+    @pytest.mark.usefixtures("posix_shell")
     def test_a_session_started_in_yolo_mode_resumes_in_it(self, tmp_path):
         _session_dir(tmp_path, updates=FULL, events=self._events(True))
         s = _scan(tmp_path)[SID]

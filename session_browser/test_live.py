@@ -7,7 +7,6 @@ the machine that runs the suite is not the suite's business.
 from __future__ import annotations
 
 import json
-import os
 import sys
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -91,7 +90,7 @@ class TestFillLive:
         found = _fill(
             sessions,
             ("codex", ("codex",)),
-            open_paths={os.path.realpath(rollout)},
+            open_paths={live._realpath(str(rollout))},
         )
         assert found == [True]
 
@@ -144,8 +143,8 @@ class TestFillLive:
                 live,
                 "_process_places",
                 return_value={
-                    100: (os.path.realpath("/w"), started),
-                    101: (os.path.realpath("/w"), started),
+                    100: (live._realpath("/w"), started),
+                    101: (live._realpath("/w"), started),
                 },
             ),
         ):
@@ -414,6 +413,7 @@ def test_a_live_session_the_multiplexer_already_hosts_opens_without_asking(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("posix_shell")
 async def test_copying_the_resume_command_of_a_live_session_warns(monkeypatch):
     from session_browser import app as app_module
 

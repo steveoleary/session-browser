@@ -308,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
 
         # Discovery reads Path.home() at scan time; install the fake HOME
         # before the app launches so the real one is never touched.
-        os.environ["HOME"] = str(home)
+        os.environ["HOME"] = os.environ["USERPROFILE"] = str(home)
         if str(Path.home()) != str(home):
             print(
                 f"error: Path.home() resolved to {Path.home()}, not {home}",

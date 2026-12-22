@@ -1962,7 +1962,8 @@ def _grok_folder(group: Path) -> str:
     if written:
         return written
     name = unquote(group.name)
-    return name if os.path.isabs(name) else ""
+    # Windows calls "/x" relative, for want of a drive.
+    return name if name.startswith("/") or os.path.isabs(name) else ""
 
 
 # A Grok events.jsonl opens with a few dozen MCP start-up records before the

@@ -5,9 +5,15 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the scripts are bash, for a developer's checkout, and stay so",
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GUARD_SCRIPTS = (

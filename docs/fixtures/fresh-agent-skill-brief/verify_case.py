@@ -43,7 +43,7 @@ TASKS = json.loads((FIXTURE_DIR / "expected.json").read_text(encoding="utf-8"))[
 def sb(*args: str) -> dict:
     """One session-browser command against the fixture's private HOME."""
     env = os.environ.copy()
-    env["HOME"] = str(FIXTURE_HOME)
+    env["HOME"] = env["USERPROFILE"] = str(FIXTURE_HOME)  # the second is Windows'
     # A live session id would make the caller's own session part of the
     # corpus, which is the observer effect this fixture exists to be free of.
     env.pop("CLAUDE_CODE_SESSION_ID", None)
