@@ -103,6 +103,7 @@ _FILTER_KEYS = (
     "cwd",
     "exclude_cwd",
     "here",
+    "touches",
     "include_current",
     "no_ignore",
     "no_subagents",
@@ -388,7 +389,8 @@ _STATS_EPILOG = """Output contract:
 Default format: text (human dashboard). JSON must be requested with --format json.
 {keys}
 "warnings" is conditional. transcript_health is always "not_checked": stats
-counts discovered sessions without opening transcripts. activity.counts has one
+counts discovered sessions without opening transcripts (--touches alone reads
+some, to choose which sessions to count). activity.counts has one
 bucket per local calendar day from start through end. top_cwds helps validate
 whether a --repo or --cwd substring matched more projects than intended.
 projects groups by the inferred project name (session "repository", the
@@ -1162,6 +1164,24 @@ def _add_filter_args(p: argparse.ArgumentParser, *, by_message: bool = False) ->
         "path-prefix); excludes sessions with no recorded cwd",
     )
     p.add_argument(
+        "--touches",
+        action=_Once,
+        metavar="PATH",
+        help="keep sessions that worked in PATH, a directory or a file, "
+        "wherever they started, which --cwd and --repo cannot see. Counts: "
+        "starting there, or a tool call that names PATH or something in it as "
+        "a path argument (file_path, workdir, ...), as a word of a shell "
+        "command (an argument, cd, --flag=PATH, a redirect; not inside a "
+        "quoted sentence or a heredoc) or as a file a patch changes. What a "
+        "message, a subagent's prompt, a file's content or any output says "
+        "does not, nor does a path that a variable or a loop puts together. "
+        "Whole names only, case-insensitive: /a/proj is not /a/proj-old. A "
+        "relative path in a call is read from where the call ran. PATH may be "
+        "relative to the current directory, and need not exist any more. It "
+        "reads tool calls, so it is the slowest filter and runs after the "
+        "others",
+    )
+    p.add_argument(
         "--since",
         action=_Once,
         help=own.get("since")
@@ -1906,6 +1926,9 @@ def apply_filters(
                 f"readable ending (a busy OpenCode session has none yet, and a "
                 f"transcript with no conversation has none)"
             )
+    if (touches := getattr(args, "touches", None)) is not None:
+        # Last of all: it is the one filter that reads what sessions did.
+        out = _keep_touching(out, touches, sessions, warnings)
     if not out and ignored and warnings is not None:
         # ripgrep's "No files were searched, which means ripgrep probably
         # applied a filter you didn't expect", made exact. Only an empty
@@ -1935,6 +1958,52 @@ def apply_filters(
     if apply_limit and args.limit is not None:
         out = _limited(out, args.limit)
     return out
+
+
+def _keep_touching(
+    candidates: list[Session],
+    path: str,
+    discovered: list[Session],
+    warnings: list[str] | None,
+) -> list[Session]:
+    """--touches: the *candidates* that worked in *path*."""
+    if not path.strip():
+        # What --touches "$DIR" becomes when DIR is unset; read as a relative
+        # path, it would be the current directory.
+        raise CliError(
+            "--touches needs a path; it was given an empty value",
+            code="invalid_filter",
+        )
+    # Here and not at the top, as in _commands_run: only this flag needs it.
+    from .touches import PathFilter
+
+    wanted = PathFilter(path)
+    kept, unread = wanted.split(candidates)
+    if warnings is None:
+        return kept
+    if unread:
+        warnings.append(
+            f"--touches left out {len(unread)} session(s) whose tool calls "
+            f"could not be read: {_id_sample([canonical_id(s) for s in unread])}"
+        )
+    if candidates and not kept:
+        gone = "" if os.path.lexists(wanted.path) else "; nothing is there now"
+        warnings.append(
+            f"--touches matched nothing: of the {len(candidates)} session(s) the "
+            f"other filters left, none started in {wanted.path} or named it in "
+            f"a tool call{gone}"
+        )
+        if not any(wanted.holds(s.cwd) for s in discovered):
+            # Shortest first, so that a name is suggested by the directory
+            # that bears it and not by one below.
+            _append_near_miss_warning(
+                warnings,
+                flag="--touches",
+                query=os.path.basename(wanted.path),
+                values=sorted((s.cwd for s in discovered if s.cwd), key=len),
+                path_components=True,
+            )
+    return kept
 
 
 def _append_near_miss_warning(
@@ -4018,6 +4087,7 @@ def _filters_dict(args) -> dict:
         "cwd": args.cwd,
         "exclude_cwd": getattr(args, "exclude_cwd", None),
         "here": getattr(args, "here", False),
+        "touches": getattr(args, "touches", None),
         "include_current": getattr(args, "include_current", False),
         "no_ignore": getattr(args, "no_ignore", False),
         "no_subagents": getattr(args, "no_subagents", False),
