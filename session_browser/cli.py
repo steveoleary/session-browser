@@ -1247,7 +1247,11 @@ def _resolve_bounds(
     around = getattr(args, "around", None)
     after = getattr(args, "after", None)
     before = getattr(args, "before", None)
-    for flag, ident in (("--after", after), ("--before", before)):
+    for flag, ident in (
+        ("--around", around),
+        ("--after", after),
+        ("--before", before),
+    ):
         # What --after "$ID" becomes when the lookup before it found nothing.
         # Read as no flag at all, the whole history answers as what came after.
         if ident is not None and not ident.strip():
@@ -1269,8 +1273,16 @@ def _resolve_bounds(
                 )
         anchor = resolve_session(sessions, around)
         ts = _anchor_time(anchor, "--around")
-        half = _parse_window(getattr(args, "window", None))
-        return _Bounds(ts - half, ts + half, leave_out=(anchor,), around=ts)
+        window = getattr(args, "window", None)
+        try:
+            half = _parse_window(window)
+            lower, upper = ts - half, ts + half
+        except OverflowError:
+            raise CliError(
+                f"invalid --window: {window!r} (longer than dates go)",
+                code="invalid_window",
+            ) from None
+        return _Bounds(lower, upper, leave_out=(anchor,), around=ts)
     if getattr(args, "window", None):
         raise CliError("--window requires --around", code="invalid_filter")
     # Each bound with the flag that set it, so that a window nothing can be
@@ -1393,7 +1405,10 @@ def _until_bound(value: str) -> tuple[datetime, bool]:
         # The whole of that day, to the next local midnight.
         return _local_midnight(named + timedelta(days=1)), True
     if "T" not in value and _relative_delta(value) is None:
-        return until + timedelta(days=1), True
+        try:
+            return until + timedelta(days=1), True
+        except OverflowError:
+            pass  # 9999-12-31, which people write for "no end"
     return until, False
 
 

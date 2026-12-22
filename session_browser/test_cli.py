@@ -865,6 +865,19 @@ class TestAround:
             "claude:aaa",
         ]
 
+    @pytest.mark.parametrize("window", ["999999d", "99999999999999d"])
+    def test_a_window_longer_than_dates_go_is_an_error(self, cli, window):
+        code, _, err = cli("list", "--around", "codex:bbb", "--window", window)
+        assert code == 1
+        assert json.loads(err)["error"]["code"] == "invalid_window"
+
+    def test_until_the_last_day_there_is_means_no_end(self, cli):
+        """9999-12-31 has no next day for "that whole day" to end at."""
+        _, everything, _ = cli("list")
+        code, out, _ = cli("list", "--until", "9999-12-31")
+        assert code == 0
+        assert json.loads(out)["sessions"] == json.loads(everything)["sessions"]
+
     def test_composes_with_provider_filter(self, cli):
         _, out, _ = cli(
             "list", "--around", "codex:bbb", "--window", "1w", "--provider", "claude"
@@ -1186,6 +1199,12 @@ class TestAfterBefore:
             assert (code, out) == (1, "")
             # stats answers in text unless asked otherwise.
             assert f"{flag} needs a session id" in err
+
+    @pytest.mark.parametrize("value", ["", "  "])
+    def test_so_is_an_empty_around(self, cli, value):
+        code, out, err = cli("list", "--around", value)
+        assert (code, out) == (1, "")
+        assert "--around needs a session id" in err
 
     def test_given_twice_is_refused(self, cli):
         with pytest.raises(SystemExit):
