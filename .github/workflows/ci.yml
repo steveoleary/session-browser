@@ -57,16 +57,16 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q ripgrep
       - run: uv sync --locked
       - name: Test suite
-        run: uv run python -m pytest session_browser/ -q -rs
+        run: uv run python -m pytest session_browser/ -q -rs -n auto --dist loadgroup
       - name: Committed regression fixtures
         run: uv run python -m session_browser.case_runner run
 
   windows:
-    # The Windows port was written without a Windows machine: its paths, locale
-    # and command lines are tried on every platform, and only this job runs the
-    # rest -- the real process table, clipboard, consoles and file locks. One
-    # Python is enough, since what differs here is the platform; 3.14 is the
-    # one the port was written on.
+    # What the suite can fake of Windows -- paths, locale, command lines -- it
+    # tries on every platform. Only this job runs the rest: the real process
+    # table, clipboard, consoles, file locks and shares. One Python is enough,
+    # since what differs here is the platform; 3.14 is the one the port was
+    # written on.
     #
     # The perf gate runs too, less what is a number of Windows' own: how often
     # ripgrep is started, since a command line is an eighth as long, and the
@@ -83,6 +83,6 @@ jobs:
         run: choco install ripgrep --yes --no-progress
       - run: uv sync --locked
       - name: Test suite
-        run: uv run python -m pytest session_browser/ -q -rs
+        run: uv run python -m pytest session_browser/ -q -rs -n auto --dist loadgroup
       - name: Committed regression fixtures
         run: uv run python -m session_browser.case_runner run
