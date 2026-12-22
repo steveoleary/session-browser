@@ -299,9 +299,14 @@ def processes_below(
         children.setdefault(parent, []).append((pid, exe))
     below, seen = [root], {root}
     for started_by in below:  # which grows as it is read
+        begun = _began(started_by)
         for pid, exe in children.get(started_by, ()):
             if pid in seen:
                 continue  # the idle process is its own parent
+            # A process keeps the number of the one that started it when that
+            # has ended, and Windows gives the number out again.
+            if begun is not None and (_began(pid) or begun) < begun:
+                continue
             seen.add(pid)
             below.append(pid)
             if program_name(exe) in wanted:
@@ -393,6 +398,11 @@ def _started(handle: int) -> float | None:
         return None
     low, high = created
     return ((high << 32) | low) / 10_000_000 - _FILETIME_EPOCH
+
+
+def _began(pid: int) -> float | None:
+    with _opened(pid, _QUERY_LIMITED_INFORMATION) as handle:
+        return _started(handle) if handle else None
 
 
 def process_place(pid: int) -> tuple[str, float] | None:

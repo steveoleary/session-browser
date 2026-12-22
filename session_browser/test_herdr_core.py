@@ -134,7 +134,9 @@ class TestFindTerminal:
         shells = [_terminal("t1", ("pwsh.exe", "-NoExit"), pid=8), _terminal("t2")]
         running = live.AgentProcess(16, "codex", ("codex.exe", "resume", "abc"))
         monkeypatch.setattr(herdr_core.sys, "platform", "win32")
-        monkeypatch.setattr(live, "running_below", {8: running}.get)
+        monkeypatch.setattr(
+            live, "running_in", lambda pid, argv: running if pid == 8 else None
+        )
         _calls, fake_run = _stub(shells)
         with patch.object(herdr_core.subprocess, "run", side_effect=fake_run):
             found, other = herdr_core.list_terminals()

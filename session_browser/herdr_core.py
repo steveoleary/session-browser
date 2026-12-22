@@ -273,14 +273,14 @@ def list_terminals() -> list[CoreTerminal]:
 def _past_the_shell(terminal: CoreTerminal) -> CoreTerminal:
     """*terminal* with the agent its shell is running as its foreground.
 
-    On Windows herdr-core gives the shell itself for as long as that is open,
-    whatever it runs (hc on Windows 11, 2026-12-22): the arguments it was
-    started with, which can name a conversation long since closed, and its own
-    pid, which is not the one Claude Code's record goes by.
+    On Windows herdr-core gives the program the terminal was opened on for as
+    long as that runs (hc on Windows 11, 2026-12-22). For a shell those are the
+    arguments it was started with, which can name a conversation long since
+    closed, and its own pid, which is not the one Claude Code's record goes by.
     """
     if sys.platform != "win32" or terminal.pid is None:
         return terminal
-    agent = live.running_below(terminal.pid)
+    agent = live.running_in(terminal.pid, terminal.argv)
     return replace(terminal, argv=agent.argv, pid=agent.pid) if agent else terminal
 
 

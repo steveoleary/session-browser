@@ -832,18 +832,46 @@ class TestLiveOnWindows:
         self._add(world, 0, "[System Process]", "", denied=True)  # its own parent
         self._add(world, 8, "pwsh.exe", "pwsh -NoExit")
         self._add(world, 12, "pwsh.exe", "pwsh -NoExit")
-        assert live.running_below(8) is None
+        shell = ["pwsh.exe", "-NoExit"]
+        assert live.running_in(8, shell) is None
         # npm's codex: a script that node runs, which runs the program.
         script = rf"{NPM}\@openai\codex\bin\codex.js"
         self._add(world, 16, "node.exe", f"node {script} resume cx-1", parent=8)
         self._add(world, 20, "codex.exe", "codex.exe resume cx-1", parent=16)
         self._add(world, 24, "claude.exe", "claude", parent=12)
         self._add(world, 28, "node.exe", "node serve.js", parent=12)
-        codex, claude = live.running_below(8), live.running_below(12)
+        codex, claude = live.running_in(8, shell), live.running_in(12, shell)
         assert (codex.pid, codex.agent, codex.argv[-1]) == (16, "codex", "cx-1")
         assert (claude.pid, claude.agent) == (24, "claude")
         world.walk_ends_with = 8  # the process table cannot be read
-        assert live.running_below(12) is None
+        assert live.running_in(12, shell) is None
+
+    def test_a_terminal_opened_on_an_agent_is_that_agents(self, world):
+        self._add(world, 8, "claude.exe", "claude")
+        # What it started, which is no more the terminal's for being an agent.
+        self._add(world, 12, "codex.exe", "codex mcp-server", parent=8)
+        self._add(world, 16, "claude.exe", "claude -p hello", parent=8)
+        assert live.running_in(8, [r"C:\bin\claude.exe"]).pid == 8
+        world.walk_ends_with = 8  # the process table cannot be read
+        assert live.running_in(8, [r"C:\bin\claude.exe"]).pid == 8
+
+    def test_an_agent_that_scoop_starts_is_the_one_behind_its_shim(self, world):
+        self._add(world, 8, "pwsh.exe", "pwsh")
+        self._add(world, 12, "claude.exe", "claude --resume x", parent=8)
+        self._add(world, 16, "claude.exe", r"C:\app\claude.exe --resume x", parent=12)
+        self._add(world, 20, "codex.exe", "codex mcp-server", parent=16)
+        assert live.running_in(8, ["pwsh"]).pid == 16
+        assert live.running_in(12, ["claude", "--resume", "x"]).pid == 16
+
+    def test_an_agent_is_not_below_a_shell_that_began_after_it(self, world):
+        # Its parent has ended, and the shell has been given the number.
+        self._add(world, 8, "pwsh.exe", "pwsh")
+        self._add(
+            world, 12, "codex.exe", "codex", parent=8, started=self.STARTED - 0.001
+        )
+        assert live.running_in(8, ["pwsh"]) is None
+        world.processes[12]["started"] = self.STARTED
+        assert live.running_in(8, ["pwsh"]).pid == 12
 
     def test_a_program_is_its_file_whatever_it_was_started_as(self, world):
         self._add(world, 8, "codex.exe", "cx resume cx-1")

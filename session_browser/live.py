@@ -141,18 +141,30 @@ def _windows_program(argv: Sequence[str], agents: Collection[str] = _AGENTS) -> 
     return ""
 
 
-def running_below(shell: int) -> AgentProcess | None:
-    """The agent that *shell*, a pid on Windows, is running, if it is one."""
+def running_in(pid: int, argv: Sequence[str]) -> AgentProcess | None:
+    """The agent in a Windows terminal that was opened on the program *pid*,
+    started with *argv*: that program itself, or the nearest agent below it,
+    which is what a shell is running."""
     from . import windows
 
     agents = _AGENTS | _REGISTRIES.keys()
+    itself = _windows_program(argv, agents) if argv else ""
+    below = None
     try:
-        for pid, argv in windows.processes_below(shell, agents | _INTERPRETERS):
-            if agent := _windows_program(argv, agents):
-                return AgentProcess(pid, agent, tuple(argv))
+        for child, given in windows.processes_below(pid, agents | _INTERPRETERS):
+            if agent := _windows_program(given, agents):
+                below = AgentProcess(child, agent, tuple(given))
+                break
     except Exception as exc:
-        log.debug("could not read what runs below %s: %s", shell, exc)
-    return None
+        log.debug("could not read what runs below %s: %s", pid, exc)
+    # Scoop starts a program through one of the same name that hands on what it
+    # was told, and Claude Code's record goes by the program's own pid. Any
+    # other agent below an agent is one that it started.
+    if below and (
+        not itself or (below.agent, below.argv[1:]) == (itself, tuple(argv[1:]))
+    ):
+        return running_in(below.pid, below.argv)
+    return AgentProcess(pid, itself, tuple(argv)) if itself else None
 
 
 def _npm_package(script: str) -> str:
