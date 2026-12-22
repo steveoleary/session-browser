@@ -474,6 +474,19 @@ class TestOutput:
         columns = _text_columns(_help_contract("messages", capsys)[1], "messages")
         assert all(len(row.split("\t")) == len(columns) for row in out.splitlines())
 
+    def test_half_a_surrogate_pair_does_not_end_the_answer(self, cli, capsys):
+        """No encoding can write one, and a transcript can hold one. Every
+        command that prints text shares the cure."""
+        cli.add("a", [("user", "05T10:00", "bad \ud83d wombat")])
+        assert texts(cli()) == ["bad \ud83d wombat"]
+        assert cli("--format", "text").endswith("\tbad \\ud83d wombat\n")
+        path = cli.path / "out.txt"
+        cli("--format", "text", "--output", str(path))
+        assert path.read_text().endswith("\tbad \\ud83d wombat\n")
+        for argv in (["get", "claude:a"], ["search", "wombat"]):
+            assert run_cli([*argv, "--format", "text"]) == 0
+            assert "bad \\ud83d wombat" in capsys.readouterr().out
+
     def test_an_unreadable_session_is_skipped_and_named(self, talks):
         talks.sessions.append(
             replace(talks.sessions[0], id="gone", content_path="/nonexistent")
