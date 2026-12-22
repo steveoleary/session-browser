@@ -41,6 +41,8 @@ _PATH_FIELDS = frozenset(
         "target_file",
     )
 )
+# Tools handed a patch: Codex's own takes it bare, OpenCode's as a JSON field.
+_PATCH_TOOLS = frozenset(("apply_patch", "patch"))
 _PATCH = "*** Begin Patch"
 _PATCHED = re.compile(
     r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$", re.MULTILINE
@@ -160,9 +162,6 @@ def _call_paths(
 ) -> Iterator[tuple[str | None, bool]]:
     """What one call, recorded as *text*, names: (absolute path, whether it is
     only a word of a script, which may be no path at all)."""
-    if tool == "apply_patch":
-        yield from _patched(text, cwd)
-        return
     dirs = [cwd]
     if tool == "exec":
         # Codex's JavaScript. A string that is a path from its first character
@@ -179,6 +178,8 @@ def _call_paths(
         try:
             value = _DECODER.raw_decode(text, len(tool) + 1)[0]
         except (ValueError, RecursionError):
+            if tool in _PATCH_TOOLS:
+                yield from _patched(text, cwd)
             return
         if type(value) is not dict:
             return
@@ -187,6 +188,10 @@ def _call_paths(
             dirs = [resolve_path(at, cwd)]
         for path in _path_fields(value):
             yield resolve_path(path, dirs[0]), False
+        if tool in _PATCH_TOOLS:
+            for given in value.values():
+                if type(given) is str and _PATCH in given:
+                    yield from _patched(given, dirs[0])
     scripts = call_scripts(tool, text)
     for at in dict.fromkeys(dirs):
         yield at, False

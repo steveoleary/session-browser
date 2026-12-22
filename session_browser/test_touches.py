@@ -92,6 +92,15 @@ class TestWhatCounts:
         )
         assert touches(_bash(f"apply_patch <<'EOF'\n{patch_text}\nEOF"))
 
+    @pytest.mark.parametrize("tool", ["apply_patch", "patch"])
+    @pytest.mark.parametrize("path", ["/Users/test/proj/a b.py", "../proj/a.py"])
+    def test_a_patch_in_a_json_field(self, tool, path):
+        # As OpenCode records one: its newlines are escaped.
+        patch_text = f"*** Begin Patch\n*** Update File: {path}\n@@\n-x\n+y\n"
+        assert touches(_call(tool, {"patchText": patch_text}))
+        moved = {"patchText": patch_text, "workdir": "/srv"}
+        assert touches(_call(tool, moved)) is path.startswith("/")
+
     def test_a_patch_that_moves_a_file(self):
         moved = "*** Begin Patch\n*** Update File: x\n*** Move to: ../proj/x\n"
         assert touches(_call("apply_patch", moved))
@@ -128,6 +137,10 @@ class TestWhatDoesNot:
             _bash("ssh box 'cat ~/proj/a.py'"),
             _call("exec", "text('see /Users/test/proj/a.py for more')"),
             _call("apply_patch", "*** Begin Patch\n*** Add File: x\n+~/proj/a.py\n"),
+            _call(
+                "Write",
+                {"content": "*** Begin Patch\n*** Add File: /Users/test/proj/x\n"},
+            ),
         ],
     )
     def test_text_that_only_mentions_it(self, entry):
