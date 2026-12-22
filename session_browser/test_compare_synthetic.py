@@ -9,11 +9,18 @@ from __future__ import annotations
 
 import json
 import pathlib
-import shutil
+import tempfile
 
 import pytest
 
 from benchmarks import compare_synthetic, retrieval_compare, synthetic_corpus
+
+
+@pytest.fixture(autouse=True)
+def _nothing_left_behind(tmp_path, monkeypatch):
+    """--keep-corpus outlives its run, so what these tests keep goes where
+    pytest clears up, and not in the machine's own temporary directory."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
 
 @pytest.fixture
@@ -254,13 +261,8 @@ class TestCli:
         # --keep-corpus writes to a temporary directory with a generated name,
         # so a caller that is not told the path cannot find what it kept.
         kept = pathlib.Path(printed["corpus"])
-        try:
-            assert kept.is_dir()
-            assert (kept / synthetic_corpus.MANIFEST_NAME).exists()
-        finally:
-            # --keep-corpus deliberately outlives the run, and this one is
-            # outside tmp_path, so the test is what has to remove it.
-            shutil.rmtree(kept, ignore_errors=True)
+        assert kept.is_dir()
+        assert (kept / synthetic_corpus.MANIFEST_NAME).exists()
 
     def test_a_refused_run_is_an_error_not_a_traceback(
         self, tmp_path, comparator, capsys
