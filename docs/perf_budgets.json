@@ -4,17 +4,10 @@
     "date": "2026-12-22",
     "python": "3.14",
     "moved": {
-      "cli.search.opencode.v2.sqlite_connections": "3 -> 2 (-33.3%)",
-      "cli.search.opencode.v2.sqlite_statements": "4 -> 3 (-25.0%)"
+      "loop_opcodes.loop.opencode_entries": "75963 -> 78583 (+3.4%)",
+      "loop_opcodes.loop.split_script": "267659 -> 276654 (+3.4%)"
     },
-    "added": [
-      "cli.calls.command",
-      "cli.calls.session",
-      "cli.search.common.limit.after_entry",
-      "loop_opcodes.loop.codex_scripts",
-      "loop_opcodes.loop.opencode_entries",
-      "loop_opcodes.loop.split_script"
-    ]
+    "added": []
   },
   "guards": {
     "cli.search.absent": "A term in no session must cost no parse and no load. Every session's entries are already cached, and the scan of that text -- not the parser, and not a read of the raw transcripts -- answers a miss.",
@@ -1385,10 +1378,10 @@
     "loop.codex_scripts": 11483,
     "loop.count_overlapping": 7242,
     "loop.find_entry_matches": 8704,
-    "loop.opencode_entries": 75963,
+    "loop.opencode_entries": 78583,
     "loop.parse_jsonl": 36666,
     "loop.raw_text_may_match": 5824,
-    "loop.split_script": 267659,
+    "loop.split_script": 276654,
     "loop.ticking_rows": 11033
   }
 }
