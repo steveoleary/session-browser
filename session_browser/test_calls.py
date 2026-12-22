@@ -321,3 +321,45 @@ class TestSession:
     )
     def test_what_is_refused(self, cli, argv, expected):
         assert cli(*argv, code=1)["code"] == expected
+
+
+class TestPatternThatIsAnId:
+    @pytest.mark.parametrize(
+        ("pattern", "named"),
+        [
+            ("ses_claude", "the id of claude:ses_claude,"),
+            ("claude:ses_claude", "the id of claude:ses_claude,"),
+            ("ses_cl", "the start of the id of claude:ses_claude,"),
+            ("codex:ses_c", "the start of the id of codex:ses_codex,"),
+            ("ses_co ", "the start of the id of codex:ses_codex,"),
+        ],
+    )
+    def test_it_says_so_and_what_to_run_instead(self, cli, pattern, named):
+        payload = cli(pattern, "--tool", "exec")
+        assert payload["calls"] == []
+        (warning,) = payload["warnings"]
+        assert named in warning
+        session = named.split()[-1].rstrip(",")
+        assert warning.endswith(
+            f"session-browser calls --session {session} --tool exec"
+        )
+
+    def test_text_says_it_on_stderr(self, cli, capsys):
+        assert run_cli(["calls", "ses_codex", "--format", "text"]) == 0
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "calls --session codex:ses_codex" in captured.err
+
+    @pytest.mark.parametrize("pattern", ["frob list", "ses_c", "claude:", "SES_CLAUDE"])
+    def test_other_patterns_are_left_alone(self, cli, pattern):
+        assert cli(pattern)["warnings"] == []
+
+    def test_the_start_of_many_ids_is_only_a_word(self, cli, monkeypatch):
+        many = [Session(id=f"worker-{n}", provider="pi") for n in range(9)]
+        monkeypatch.setattr("session_browser.cli.discover_all", lambda *a, **k: many)
+        assert cli("worker-")["warnings"] == []
+        assert len(cli("worker-3")["warnings"]) == 1
+
+    def test_a_pattern_for_a_named_session_is_what_it_says(self, cli):
+        payload = cli("ses_codex", "--session", "ses_claude")
+        assert payload["warnings"] == []

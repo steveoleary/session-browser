@@ -528,7 +528,8 @@ NAME, looking past git's global options: git -C dir log counts as log.
 share a script share them. Codex's exec is the exception: it records a script
 that failed by itself, so that script's commands carry its own output and exit
 code, and the others in the batch are not marked failed by it.
-"session" is present only with --session: the canonical ids it named.
+"session" is present only with --session: the canonical ids it named. A PATTERN
+that is itself a session id is still matched as text, with a warning.
 {subagents}
 """.format(
     subagents=_SUBAGENT_CONTRACT,
@@ -2916,6 +2917,8 @@ def cmd_calls(args) -> int:
         candidates = apply_filters(
             discovered, args, bounds=bounds, apply_limit=False, warnings=warnings
         )
+        if pattern is not None and (note := _pattern_is_an_id(discovered, args)):
+            warnings.append(note)
     if args.sort == "oldest":
         _floor = datetime.min.replace(tzinfo=UTC)
         candidates.sort(key=lambda s: _session_time(s) or _floor)
@@ -3086,6 +3089,37 @@ def _named_sessions(
             f"the other filters dropped {', '.join(dropped)}, which --session named"
         )
     return kept, bounds
+
+
+def _pattern_is_an_id(sessions: list[Session], args) -> str | None:
+    """A warning for a PATTERN that names a session, which calls only ever
+    matches as text: the answer is whoever mentioned the id, and it looks
+    like an answer to the question that was meant."""
+    pattern = args.pattern.strip()
+    provider, colon, raw = pattern.partition(":")
+    if not colon:
+        provider, raw = "", pattern
+    if len(pattern) < 6 or not raw:
+        return None
+    ids = [s for s in sessions if s.id.startswith(raw) and provider in ("", s.provider)]
+    exact = [s for s in ids if s.id == raw]
+    handles = sorted(canonical_id(s) for s in exact or ids)
+    # A word that begins a whole family of ids ("agent-") is a word.
+    if not 1 <= len(handles) <= 5:
+        return None
+    named = "the id" if exact else "the start of the id"
+    command = ["session-browser", "calls"]
+    for handle in handles:
+        command += ["--session", handle]
+    if args.invocation is not None:
+        command += ["--command", args.invocation]
+    if args.tool:
+        command += ["--tool", args.tool]
+    return (
+        f"{pattern!r} is {named} of {', '.join(handles)}, but PATTERN is matched "
+        f"as text and finds only calls that mention it; for the session's own "
+        f"calls: {shlex.join(command)}"
+    )
 
 
 def _all_tool_entries(session: Session) -> SessionSearchResult:
