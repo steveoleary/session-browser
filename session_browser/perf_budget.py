@@ -1479,6 +1479,25 @@ def _with_appended_transcript(run: Callable[[], None]) -> None:
             fh.write(original)
 
 
+def _with_dated_transcripts(ledger: WorkLedger, run: Callable[[], None]) -> None:
+    """Run *run* with every transcript last written when its last record was.
+
+    So a real one is, and `messages` rules a session out by it. Here they are
+    as old as the corpus, or as the last workload that wrote to them, and
+    would all look as if they might hold something new."""
+    with ledger.muted():
+        for path in _corpus_home_guard().rglob("*.jsonl"):
+            records = map(json.loads, path.read_text(encoding="utf-8").splitlines())
+            times = [r["timestamp"] for r in records if r.get("timestamp")]
+            if not times:
+                continue  # Grok's log of events, which is not a transcript
+            last = times[-1]
+            if type(last) is not int:  # and Grok's times are epoch seconds
+                last = datetime.datetime.fromisoformat(last).timestamp()
+            os.utime(path, (last, last))
+    run()
+
+
 def _tui_search(ledger: WorkLedger, query: str) -> None:
     """The TUI's shape: full entries retained, progress reported throughout."""
     sessions = discovery.discover_all()
@@ -1579,6 +1598,9 @@ def workloads(ledger: WorkLedger) -> list[Workload]:
 
     def get_one() -> None:
         _cli("get", "claude:perf-claude-0000")
+
+    def messages_week() -> None:
+        _cli("messages", "--since", "2026-01-10", "--until", "2026-01-16")
 
     def tui_rare() -> None:
         _tui_search(ledger, QUERY_RARE)
@@ -1935,6 +1957,22 @@ def workloads(ledger: WorkLedger) -> list[Workload]:
             "calls --session reads the session it names and no other, and "
             "discovers only that session's provider: no scan, one load.",
             warm(lambda: _cli("calls", "--session", "claude:perf-claude-0000")),
+        ),
+        Workload(
+            "cli.messages",
+            "messages reads the sessions that can hold something said in its "
+            "window, once each and from the cache, and no other: "
+            "entry_cache_loads is the 61 sessions of those seven days. More "
+            "means one that was over before the window, or began after it, "
+            "was read to find nothing.",
+            lambda: _with_dated_transcripts(ledger, warm(messages_week)),
+        ),
+        Workload(
+            "cli.messages.stateless",
+            _STATELESS + "messages must parse the sessions that can hold "
+            "something said in its window, once each, and no other: "
+            "transcripts_parsed equals cli.messages's entry_cache_loads.",
+            lambda: _with_dated_transcripts(ledger, off(messages_week)),
         ),
         Workload(
             "cli.list.codex_rewound",

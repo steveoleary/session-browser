@@ -1211,6 +1211,7 @@ class TestAfterBefore:
             ("search", "wombat"),
             ("stats",),
             ("calls", "wombat"),
+            ("messages",),
             ("list", "--provider", "claude"),
             ("list", "--around", "codex:bbb"),
         ],
