@@ -513,17 +513,26 @@ def test_an_unreadable_rollout_costs_only_its_own_ending(tmp_path):
 
 
 def test_opencode_2_records_its_own_outcome(tmp_path):
-    db = make_opencode_v2_db(tmp_path, {"ses_a": {}, "ses_b": {}, "ses_c": {}})
+    outcomes = {"ses_a": "succeeded", "ses_b": "interrupted", "ses_d": "failed"}
+    db = make_opencode_v2_db(tmp_path, {sid: {} for sid in (*outcomes, "ses_c")})
     conn = sqlite3.connect(str(db))
     conn.execute("ALTER TABLE session_v2 ADD COLUMN idle_outcome TEXT")
-    conn.execute("UPDATE session_v2 SET idle_outcome = 'succeeded' WHERE id='ses_a'")
-    conn.execute("UPDATE session_v2 SET idle_outcome = 'interrupted' WHERE id='ses_b'")
+    for sid, outcome in outcomes.items():
+        conn.execute(
+            "UPDATE session_v2 SET idle_outcome = ? WHERE id = ?", (outcome, sid)
+        )
     conn.commit()
     conn.close()
     with patch("session_browser.discovery.Path.home", return_value=tmp_path):
         found = {s.id: s.ending for s in scan_opencode()}
-    # ses_c is busy, or never went idle: OpenCode has not said.
-    assert found == {"ses_a": "completed", "ses_b": "interrupted", "ses_c": None}
+    assert found == {
+        "ses_a": "completed",
+        "ses_b": "interrupted",
+        # Busy, or never went idle: OpenCode has not said.
+        "ses_c": None,
+        # An error came back where the answer should have.
+        "ses_d": "unanswered",
+    }
 
 
 def test_opencode_2_without_the_outcome_column_keeps_everything_else(tmp_path):

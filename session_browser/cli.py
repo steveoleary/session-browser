@@ -168,11 +168,11 @@ _SUBAGENT_CONTRACT = (
     "its opening prompt;\ntext output marks it with a leading 'recap: '. "
     "Written by the agent, never generated\nhere.\n"
     '"ending" is how the last turn ended: "completed" (the agent answered), '
-    '"unanswered"\n(the last message got no reply), "mid-action" (it stopped '
-    'during a tool call)\nor "interrupted" (the person cancelled). Read off '
-    "the end of the transcript for\nClaude, Codex, Grok and Pi, and from "
-    "OpenCode 2.x's own record (1.x: its last\nmessage); null when that cannot "
-    "say -- an OpenCode session still busy, or a\ntranscript with no "
+    '"unanswered"\n(the last message got no reply, or an error in its place), '
+    '"mid-action" (it\nstopped during a tool call) or "interrupted" (the person '
+    "cancelled). Read off the\nend of the transcript for Claude, Codex, Grok and "
+    "Pi, and from OpenCode 2.x's own\nrecord (1.x: its last message); null when "
+    "that cannot say -- an OpenCode session\nstill busy, or a transcript with no "
     "conversation in it.\nGrok records a cancel only as a turn's outcome, "
     "so a Grok turn cut off before it\nclosed reads as where it stopped. As of "
     'this read: a live session "mid-action"\nnow may finish.'

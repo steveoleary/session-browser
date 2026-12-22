@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 # None for "cannot say":
 #
 #   completed     the agent answered: its last turn is a reply
-#   unanswered    the person's last message got no reply
+#   unanswered    the person's last message got no reply, or only an error
 #   mid-action    it stopped during a tool call: a call with no result, or a
 #                 result the agent never answered
 #   interrupted   the person cancelled the turn
@@ -1538,9 +1538,9 @@ _OPENCODE_V2_SESSIONS = (
 # on malformed input.
 #
 # idle_outcome is how the session's last turn closed, as OpenCode itself
-# records it on the row: "succeeded" or "interrupted" on all 7 v2 sessions
-# here (2026-11-24), NULL while it is busy. v1 has no such column, and its
-# messages are not read for one, hence NULL there too.
+# records it on the row: "succeeded" on 71, "failed" on 79 and "interrupted"
+# on 3 of the 153 v2 sessions here (2026-12-22), NULL while it is busy. v1 has
+# no such column, and its messages are not read for one, hence NULL there too.
 _OPENCODE_V2_OPTIONAL = {
     "model": (
         "CASE WHEN json_valid(s.model) "
@@ -1578,7 +1578,14 @@ _OPENCODE_SESSIONS_SQL = (
     ),
     _opencode_v2_sessions_sql(),
 )
-_OPENCODE_ENDINGS = {"succeeded": COMPLETED, "interrupted": INTERRUPTED}
+# "failed" is a turn that ended in an error, a provider's usage limit in all 79:
+# the person's message got no answer, as _opencode_message_ending reads a 1.x
+# message that failed with anything but a cancel.
+_OPENCODE_ENDINGS = {
+    "succeeded": COMPLETED,
+    "failed": UNANSWERED,
+    "interrupted": INTERRUPTED,
+}
 
 
 def opencode_execute(
