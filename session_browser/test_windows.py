@@ -1129,6 +1129,22 @@ def test_a_brief_in_a_scratchpad_names_who_wrote_it(path):
     assert cli._briefed_by(_run_in("", "other"), [entry]) == (writer, path)
 
 
+@pytest.mark.parametrize("token", ["Zm9v", "Zm9v/", "/claude", "\\claude-1\\x"])
+def test_a_long_unbroken_token_costs_no_time_to_look_through(token):
+    """A prompt can hold a file in base64, and every `get` looks through it.
+
+    Starting a match at every character of the token took 12 s on one this
+    long, and starting only at its first takes 1 ms, so the line drawn between
+    them is not a measurement. It is processor time, which a busy machine does
+    not stretch.
+    """
+    text = "decode this " + token * (50_000 // len(token))
+    entry = transcript.TranscriptEntry(role="user", text=text)
+    began = time.process_time()
+    assert cli._briefed_by(_run_in("", "other"), [entry]) is None
+    assert time.process_time() - began < 1
+
+
 # -- Handing a session on -----------------------------------------------------
 
 

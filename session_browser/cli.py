@@ -2676,8 +2676,13 @@ def _fork_receipt(
 # here open that way with nothing else linking them to their briefer (Codex,
 # Pi and Claude panes), 10 of whose briefers are still on disk. On Windows it
 # is under the user's own temporary directory, with no uid to put in the name.
+#
+# The lookbehind lets a match start only where a run of non-spaces does, which
+# is where the greedy \S* puts it anyway. Without it a run holding no such
+# path is gone through again from each of its characters: a prompt with 40,000
+# characters of base64 in it made `get` take 7.7 s (2026-12-22).
 _SCRATCHPAD_BRIEF = re.compile(
-    r"(?P<path>\S*[/\\]claude(?:-\d+)?[/\\][^/\\\s]+[/\\]"
+    r"(?<!\S)(?P<path>\S*[/\\]claude(?:-\d+)?[/\\][^/\\\s]+[/\\]"
     r"(?P<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
     r"[/\\]scratchpad[/\\]\S*)"
 )
