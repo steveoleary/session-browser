@@ -18,15 +18,9 @@ import os
 import re
 from collections.abc import Iterable, Iterator
 
-from . import transcript
+from . import paths, transcript
 from .discovery import Session
-from .shell_commands import (
-    call_scripts,
-    js_strings,
-    resolve_path,
-    script_dirs,
-    script_paths,
-)
+from .shell_commands import call_scripts, js_strings, script_dirs, script_paths
 from .transcript import TranscriptEntry, TranscriptUnreadable
 
 # The input fields that held a path, over 148,742 calls of five providers'
@@ -53,7 +47,15 @@ _PATCH = "*** Begin Patch"
 _PATCHED = re.compile(
     r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$", re.MULTILINE
 )
-_JS_WORKDIR = re.compile(r"""\bworkdir["']?\s*:\s*(["'`])(.*?)\1""")
+_JS_WORKDIR = re.compile(r"""\bworkdir["']?\s*:\s*((["'`]).*?\2)""")
+_ROOTED = re.compile(r"[/~$\\]|[A-Za-z]:[/\\]")
+# The tools whose shell is a POSIX one on Windows as well: Git's Bash. The
+# others there run PowerShell, but for Pi's "bash", which a call does not tell
+# from OpenCode's.
+_GIT_BASH = frozenset(("Bash", "Monitor"))
+# Two characters mean something else in PowerShell than to the splitter, which
+# reads a POSIX shell: a backslash is a letter, and a comma parts two paths.
+_POWERSHELL = str.maketrans("\\,", "/ ")
 _SPACE = re.compile(r"\s")
 _DECODER = json.JSONDecoder()
 
@@ -62,22 +64,26 @@ class PathFilter:
     """``--touches PATH``. *path* is made absolute; it need not exist."""
 
     def __init__(self, path: str):
-        self.path = resolve_path(path, None) or os.path.abspath(path)
+        self.path = paths.resolve(path, None) or os.path.abspath(path)
         # Each way to write it, with what a path below it starts with. Compared
         # without case, as --cwd and --repo are.
-        ways = dict.fromkeys(p.casefold() for p in _spellings(self.path))
-        self._ways = [(way, way.rstrip("/") + "/") for way in ways]
+        sep = paths.flavour.sep
+        ways = dict.fromkeys(paths.fold(p).casefold() for p in _spellings(self.path))
+        self._ways = [(way, way.rstrip(sep) + sep) for way in ways]
         # What the text of a call inside PATH cannot be without: PATH's last
         # component, or the longest run of it that JSON and shell quoting both
         # leave alone. Not so when PATH holds the home directory, which calls
         # write as ~.
         needles = []
         for way in ways:
-            name = os.path.basename(way)
+            name = paths.flavour.basename(way)
             runs = re.findall(r"[\w.-]+", name, re.ASCII)
-            needles.append(max(runs, key=len, default=name) or "/")
-        if self.holds(os.path.expanduser("~")):
+            needle = max(runs, key=len, default=name)
+            needles += [needle] if needle else ["/", sep]
+        if self.holds(paths.flavour.expanduser("~")):
             needles += ["~", "$home", "${home}"]
+            if sep == "\\":
+                needles.append("userprofile")
         self._needles = list(dict.fromkeys(needles))
 
     def holds(self, path: str | None, *, word: bool = False) -> bool:
@@ -85,7 +91,7 @@ class PathFilter:
         space in the part below PATH is a sentence that starts with a path."""
         if not path:
             return False
-        path = path.casefold()
+        path = paths.fold(path).casefold()
         for way, inside in self._ways:
             if path == way:
                 return True
@@ -167,12 +173,15 @@ def _spellings(path: str) -> Iterator[str]:
     through it.
     """
     yield path
-    real = os.path.realpath(path)
-    yield real
-    for link in ("/tmp", "/var", "/etc", resolve_path("~", None)):
-        target = os.path.realpath(link)
-        if target != link and (real + "/").startswith(target + "/"):
-            yield link + real[len(target) :]
+    try:
+        real = paths.flavour.realpath(path)
+        yield real
+        for link in ("/tmp", "/var", "/etc", paths.flavour.expanduser("~")):
+            target = paths.flavour.realpath(link)
+            if target != link and paths.under(target)(real):
+                yield link + real[len(target) :]
+    except OSError:
+        return  # Windows, of a share whose server does not answer
 
 
 def _read_batch(job: tuple[PathFilter, list[Session]]) -> list[bool | None]:
@@ -199,11 +208,12 @@ def _call_paths(
         for string in js_strings(text):
             if _PATCH in string:
                 yield from _patched(string, cwd)
-            elif string[:1] in ("/", "~", "$"):
-                yield resolve_path(string, cwd), True
+            elif _ROOTED.match(string):
+                yield paths.resolve(string, cwd), True
         # Which script ran in which is not followed: 128 of 29,461 such calls
         # name more than one directory.
-        dirs = [resolve_path(m[2], cwd) for m in _JS_WORKDIR.finditer(text)] or dirs
+        given = [at for m in _JS_WORKDIR.finditer(text) for at in js_strings(m[1])]
+        dirs = [paths.resolve(at, cwd) for at in given] or dirs
     else:
         try:
             value = _DECODER.raw_decode(text, len(tool) + 1)[0]
@@ -215,28 +225,30 @@ def _call_paths(
             return
         at = value.get("workdir") or value.get("cwd")
         if type(at) is str:
-            dirs = [resolve_path(at, cwd)]
+            dirs = [paths.resolve(at, cwd)]
         for path in _path_fields(value):
-            yield resolve_path(path, dirs[0]), False
+            yield paths.resolve(path, dirs[0]), False
         if tool in _PATCH_TOOLS:
             for given in value.values():
                 if type(given) is str and _PATCH in given:
                     yield from _patched(given, dirs[0])
+    powershell = paths.flavour.sep == "\\" and tool not in _GIT_BASH
     scripts = call_scripts(tool, text)
     for at in dict.fromkeys(dirs):
         yield at, False
         for script in scripts:
+            words = script.translate(_POWERSHELL) if powershell else script
             if _PATCH in script:
                 # Where it had got to by the patch is not followed.
-                for where in script_dirs(script, at):
+                for where in script_dirs(words, at):
                     yield from _patched(script, where)
-            for path in script_paths(script, at):
+            for path in script_paths(words, at):
                 yield path, True
 
 
 def _patched(patch: str, cwd: str | None) -> Iterator[tuple[str | None, bool]]:
     for path in _PATCHED.findall(patch):
-        yield resolve_path(path.strip(), cwd), False
+        yield paths.resolve(path.strip(), cwd), False
 
 
 def _path_fields(value: dict) -> Iterator[str]:

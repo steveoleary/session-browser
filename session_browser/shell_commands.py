@@ -25,11 +25,12 @@ at ``_MAX_DEPTH``.
 from __future__ import annotations
 
 import json
-import os
 import re
 import shlex
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+
+from . import paths
 
 # How deep nested commands are followed. Real scripts stop at four or five;
 # past this the text is still consumed, only no longer taken apart. Each level
@@ -918,27 +919,8 @@ def _ansi_char(m: re.Match[str]) -> str:
 # The paths a script names
 # ---------------------------------------------------------------------------
 
-_HOME = re.compile(r"(?:~|\$HOME|\$\{HOME\})(?=/|\Z)")
-
-
-def resolve_path(word: str, cwd: str | None) -> str | None:
-    """*word* as an absolute path, read from *cwd*; None when it cannot be
-    one. Only the home directory is expanded."""
-    m = _HOME.match(word)
-    if m is not None:
-        word = os.path.expanduser("~") + word[m.end() :]
-    elif not word.startswith("/"):
-        if not cwd:
-            return None
-        word = os.path.join(cwd, word)
-    # Longer than any system takes: a sentence, or a script that says cd a
-    # thousand times over.
-    if len(word) > 4096:
-        return None
-    word = os.path.normpath(word)
-    # normpath keeps two leading slashes, which POSIX lets a system give a
-    # meaning of its own. Neither macOS nor Linux does.
-    return word[1:] if word.startswith("//") else word
+# What a script goes to another directory with, in a POSIX shell and PowerShell.
+_GOES_TO = frozenset(("cd", "set-location"))
 
 
 def script_paths(script: str, cwd: str | None) -> Iterator[str]:
@@ -953,9 +935,9 @@ def script_paths(script: str, cwd: str | None) -> Iterator[str]:
     """
     reader = _WordReader(script, 0, cwd)
     reader.split()
-    for word, where in reader.words:
+    for word, where, at_home in reader.words:
         for part in (word, word.partition("=")[2]):
-            if part and (path := resolve_path(part, where)) is not None:
+            if part and (path := paths.resolve(part, where, at_home=at_home)):
                 yield path
 
 
@@ -976,13 +958,16 @@ class _WordReader(_Splitter):
     def __init__(self, script: str, depth: int, cwd: str | None):
         super().__init__(script, depth)
         self.where = cwd
+        # False in a script that wsl ran, whose ~ is not this machine's.
+        self.at_home = True
         # These two are shared with the scripts found inside this one.
-        self.words: list[tuple[str, str | None]] = []
+        self.words: list[tuple[str, str | None, bool]] = []
         self.stood = [cwd]
 
     def _nested_script(self, script: str) -> _Splitter:
         inner = _WordReader(script, self.depth, self.where)
         inner.words, inner.stood = self.words, self.stood
+        inner.at_home = self.at_home
         return inner
 
     def _commands(self, closer: str) -> None:
@@ -994,21 +979,29 @@ class _WordReader(_Splitter):
     def _word(self) -> str | None:
         word = super()._word()
         if word:
-            self.words.append((word, self.where))
+            self.words.append((word, self.where, self.at_home))
         return word
 
     def _finish(self, command: _Pending) -> _Pending:
         fresh = super()._finish(command)
         if command.words:
-            argv = self.out[command.slot][0].argv
-            if argv[0] and "/" not in argv[0]:
+            ran, *scripts = self.out[command.slot]
+            argv = ran.argv
+            if any(program(words[0]) == "wsl" for words in ran.wrappers):
+                for script in scripts:
+                    script.at_home = False
+            if argv[0] and "/" not in argv[0] and "\\" not in argv[0]:
                 at = len(self.words) - 1
                 while self.words[at][0] != argv[0]:
                     at -= 1
                 del self.words[at]
-            if argv[0] == "cd":
+            if argv[0].lower() in _GOES_TO:
                 to = next((w for w in argv[1:] if w == "-" or w[:1] != "-"), "~")
-                self.where = None if to == "-" else resolve_path(to, self.where)
+                self.where = (
+                    None
+                    if to == "-"
+                    else paths.resolve(to, self.where, at_home=self.at_home)
+                )
                 self.stood.append(self.where)
         return fresh
 

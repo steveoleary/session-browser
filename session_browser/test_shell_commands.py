@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import posixpath
 import random
 import time
 
 import pytest
 
+from session_browser import paths
 from session_browser.shell_commands import (
     ShellCommand,
     _Splitter,
@@ -325,8 +327,11 @@ class TestAfter:
 
 
 class TestScriptPaths:
+    """As macOS and Linux read them; test_windows.py has Windows's own ways."""
+
     @pytest.fixture(autouse=True)
-    def home(self, monkeypatch):
+    def posix(self, monkeypatch):
+        monkeypatch.setattr(paths, "flavour", posixpath)
         monkeypatch.setenv("HOME", "/home/me")
 
     @pytest.mark.parametrize(

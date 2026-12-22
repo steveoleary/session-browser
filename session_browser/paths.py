@@ -11,6 +11,7 @@ are grouped by it, and the agents do not agree on how to write one.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -46,6 +47,48 @@ def fold(path: str) -> str:
     if flavour.sep == "/":
         return path
     return flavour.normcase(plain(path)).rstrip("\\")
+
+
+# How a command writes the home directory, in a POSIX shell and on Windows, in
+# PowerShell and cmd too.
+_HOME = re.compile(r"(?:~|\$HOME|\$\{HOME\})(?=/|\Z)")
+_WINDOWS_HOME = re.compile(
+    r"(?:~|\$\{?(?:HOME|(?:env:)?USERPROFILE)\}?|%USERPROFILE%)(?=[/\\]|\Z)",
+    re.IGNORECASE,
+)
+# C:\ as Git Bash writes it, and as WSL does.
+_MOUNTED = re.compile(r"/(?:mnt/)?([a-z])(?=/|\Z)", re.IGNORECASE)
+
+
+def resolve(word: str, cwd: str | None, *, at_home: bool = True) -> str | None:
+    """*word* of a command as an absolute path, read from *cwd*; None when it
+    cannot be one.
+
+    Only the home directory is expanded, and only *at_home*: a script that ran
+    somewhere else, as in WSL, had another one.
+    """
+    windows = flavour.sep == "\\"
+    m = (_WINDOWS_HOME if windows else _HOME).match(word)
+    if m is not None:
+        if not at_home:
+            return None
+        word = flavour.expanduser("~") + word[m.end() :]
+    elif windows and (m := _MOUNTED.match(word)):
+        word = f"{m[1]}:{word[m.end() :] or '/'}"
+    elif not (flavour.isabs(word) or word.startswith("/")):
+        # On Windows /home/x is a place in WSL or Git's Bash, not on C:.
+        if not cwd:
+            return None
+        word = flavour.join(cwd, word)
+    # Longer than any system takes: a sentence, or a script that says cd a
+    # thousand times over.
+    if len(word) > 4096:
+        return None
+    word = flavour.normpath(word)
+    # normpath keeps two leading slashes, which POSIX lets a system give a
+    # meaning of its own. Neither macOS nor Linux does. On Windows they begin a
+    # share, and are backslashes by now.
+    return word[1:] if word.startswith("//") else word
 
 
 def searchable(text: str) -> str:

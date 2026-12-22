@@ -18,11 +18,23 @@ from session_browser.touches import PathFilter
 from session_browser.transcript import TranscriptEntry
 
 
+def _set_home(monkeypatch, path) -> None:
+    for name in ("HOME", "USERPROFILE"):  # the second is Windows's
+        monkeypatch.setenv(name, str(path))
+
+
 @pytest.fixture(autouse=True)
 def home(monkeypatch):
-    monkeypatch.setenv("HOME", "/Users/test")
+    _set_home(monkeypatch, "/Users/test")
     for name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
         monkeypatch.delenv(name, raising=False)
+
+
+def _link(at, to) -> None:
+    try:
+        at.symlink_to(to, target_is_directory=True)
+    except OSError:
+        pytest.skip("Windows lets few accounts make a symlink")
 
 
 def _call(tool, given) -> TranscriptEntry:
@@ -219,7 +231,10 @@ class TestThePathItself:
             "$HOME/proj/",
             "/Users/test/more/../proj",
             "/USERS/test/PROJ",
-            "//Users/test//proj",
+            pytest.param(
+                "//Users/test//proj",
+                marks=pytest.mark.skipif(os.name == "nt", reason="a share there"),
+            ),
         ],
     )
     def test_ways_to_write_it(self, path):
@@ -227,33 +242,35 @@ class TestThePathItself:
 
     def test_it_may_be_relative_to_here(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
-        here = os.getcwd()
+        here = Path.cwd().as_posix()
         assert touches(_bash(f"ls {here}/gone/x"), "gone")
         assert touches(_bash(f"ls {here}/x"), ".")
 
     def test_a_symlink_and_what_it_leads_to_are_one_place(self, tmp_path):
         (tmp_path / "wombat" / "src").mkdir(parents=True)
-        (tmp_path / "link").symlink_to("wombat")
-        for path in (f"{tmp_path}/link", f"{tmp_path}/link/src/.."):
-            assert touches(_bash(f"ls {tmp_path}/link/x"), path)
-            assert touches(_bash(f"ls {tmp_path}/wombat/x"), path)
-            assert PathFilter(path).holds(f"{tmp_path}/wombat/src")
-            assert not touches(_bash(f"ls {tmp_path}/wombats {tmp_path}/x"), path)
-            said = _bash(f"echo '{tmp_path}/wombat/x is it'")
+        _link(tmp_path / "link", "wombat")
+        at = tmp_path.as_posix()
+        for path in (f"{at}/link", f"{at}/link/src/.."):
+            assert touches(_bash(f"ls {at}/link/x"), path)
+            assert touches(_bash(f"ls {at}/wombat/x"), path)
+            assert PathFilter(path).holds(f"{at}/wombat/src")
+            assert not touches(_bash(f"ls {at}/wombats {at}/x"), path)
+            said = _bash(f"echo '{at}/wombat/x is it'")
             assert not touches(said, path)
 
     def test_a_home_that_is_a_symlink(self, tmp_path, monkeypatch):
         # Calls write ~, and the current directory is where it leads.
         (tmp_path / "disk" / "proj").mkdir(parents=True)
-        (tmp_path / "me").symlink_to("disk")
-        monkeypatch.setenv("HOME", f"{tmp_path}/me")
+        _link(tmp_path / "me", "disk")
+        _set_home(monkeypatch, tmp_path / "me")
         monkeypatch.chdir(tmp_path / "disk" / "proj")
+        at = tmp_path.as_posix()
         assert touches(_bash("ls ~/proj/x"), ".")
         assert not touches(_bash("ls ~/x"), ".")
-        assert not touches(_bash(f"ls {tmp_path}/me-old/x"), f"{tmp_path}/disk-old")
-        assert touches(_bash("ls ~/x"), f"{tmp_path}/disk")
+        assert not touches(_bash(f"ls {at}/me-old/x"), f"{at}/disk-old")
+        assert touches(_bash("ls ~/x"), f"{at}/disk")
 
-    @pytest.mark.skipif(os.path.realpath("/tmp") == "/tmp", reason="/tmp is no link")
+    @pytest.mark.skipif(not os.path.islink("/tmp"), reason="/tmp is no link")
     def test_the_two_names_of_tmp(self):
         for path in ("/tmp/wombat", "/private/tmp/wombat"):
             assert touches(_bash("cd /tmp/wombat && make"), path)
@@ -286,7 +303,7 @@ class TestThePathItself:
         # Such a call need not write the last name of the path at all.
         assert touches(_bash("ls ~/x"), "/Users/test", cwd="/srv")
         assert touches(_bash("ls $HOME/x"), "/Users", cwd="/srv")
-        assert touches(_bash("ls /x"), "/", cwd=None)
+        assert touches(_bash("ls /srv"), "/", cwd=None)
 
 
 def _claude(path, *inputs, said="hello") -> str:
@@ -337,12 +354,13 @@ class TestSplit:
         assert [s.id for s in kept] == ["inside", "went"]
         assert unread == []
 
+    @pytest.mark.skipif(os.name == "nt", reason="these paths have no drive")
     def test_a_symlink_of_another_name_is_scanned_for_by_both(
         self, sessions, tmp_path, monkeypatch
     ):
-        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        _set_home(monkeypatch, tmp_path / "home")
         (tmp_path / "home").mkdir()
-        (tmp_path / "home" / "wombat").symlink_to("/Users/test/proj")
+        _link(tmp_path / "home" / "wombat", "/Users/test/proj")
         kept, _ = PathFilter("~/wombat").split(sessions)
         assert [s.id for s in kept] == ["inside", "went"]
 
@@ -462,7 +480,7 @@ class TestNothingFound:
         assert payload["sessions"] == []
         nothing, near = payload["warnings"]
         assert "of the 4 session(s)" in nothing
-        assert "/Users/test/prroj" in nothing
+        assert "/Users/test/prroj" in nothing.replace("\\", "/")
         assert "nothing is there now" in nothing
         assert "did you mean '/Users/test/proj/src'?" in near
 
@@ -514,6 +532,6 @@ def test_a_command_without_the_flag_does_not_load_it():
         "run_cli(['stats']); sys.exit('session_browser.touches' in sys.modules)"
     )
     done = subprocess.run(
-        [sys.executable, "-c", code], check=False, capture_output=True
+        [sys.executable, "-X", "utf8", "-c", code], check=False, capture_output=True
     )
     assert done.returncode == 0, done.stderr

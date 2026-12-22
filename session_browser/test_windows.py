@@ -50,6 +50,7 @@ from session_browser import (
 )
 from session_browser.discovery import Session
 from session_browser.live import fill_live
+from session_browser.touches import PathFilter
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -1073,6 +1074,7 @@ def windows_paths(monkeypatch):
     """Working directories read as Windows reads them, home being C:\\Users\\test."""
     monkeypatch.setattr(paths, "flavour", ntpath)
     monkeypatch.setattr(Path, "home", lambda: PureWindowsPath(r"C:\Users\test"))
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\test")
     monkeypatch.setattr(
         app, "worktree_project", discovery._either_slash(discovery.worktree_project)
     )
@@ -1293,6 +1295,234 @@ class TestPathsOnWindows:
             "transcript  aaaa.jsonl",
             "subagents   aaaa",
         ]
+
+
+def _called(tool: str, given) -> transcript.TranscriptEntry:
+    text = given if isinstance(given, str) else json.dumps(given)
+    return transcript.TranscriptEntry(
+        "tool", f"{tool}({text})", "", {"kind": "call", "tool": tool}
+    )
+
+
+def _touches(entry, path=r"C:\Users\test\proj", cwd=r"C:\Users\test\other") -> bool:
+    return PathFilter(path).named_in([entry], cwd)
+
+
+@pytest.mark.usefixtures("windows_paths")
+class TestTouchesOnWindows:
+    """``--touches`` over what agents write there: Claude's Read and Codex's
+    workdir with backslashes, Git's Bash with /c/ or C:/, PowerShell with
+    everything."""
+
+    @pytest.mark.parametrize(
+        ("tool", "given"),
+        [
+            ("Read", {"file_path": r"C:\Users\test\proj\a.py"}),
+            ("Read", {"file_path": r"c:\users\TEST\Proj\two words.md"}),
+            ("read", {"path": "C:/Users/test/proj/a.py"}),
+            ("read", {"filePath": r"\\?\C:\Users\test\proj\a.py"}),
+            ("grep", {"pattern": "x", "path": "a.py", "workdir": r"..\proj"}),
+            ("shell_command", {"command": "ls", "workdir": r"C:\Users\test\proj\src"}),
+            ("shell_command", {"command": "ls proj", "workdir": r"C:\Users\test"}),
+        ],
+    )
+    def test_a_field_that_holds_a_path(self, tool, given):
+        assert _touches(_called(tool, given))
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ls /c/Users/test/proj",
+            "ls C:/Users/test/proj/",
+            "cd ~/proj && make",
+            "ls $HOME/proj",
+            'ls "$USERPROFILE/proj"',
+            r'cat "C:\Users\test\proj\a.py"',
+            r"cat 'C:\Users\test\proj\a.py'",
+            r'cat "C:\\Users\\test\\proj\\a.py"',
+            r'"C:\Users\test\proj\run.exe" --fast',
+            "wsl -- ls /mnt/c/Users/test/proj",
+            "cd /c/Users/test && ls proj",
+        ],
+    )
+    def test_a_word_of_gits_bash(self, command):
+        assert _touches(_called("Bash", {"command": command}))
+
+    @pytest.mark.parametrize("tool", ["PowerShell", "shell_command", "bash"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            r"Get-Content C:\Users\test\proj\a.py",
+            r'Get-Content "C:\Users\test\proj\a.py" | Select-String wombat',
+            r"Get-ChildItem 'C:\Users\test\proj\'",
+            r"Set-Location -LiteralPath ~\proj; ls",
+            r"cd ..\proj; git status",
+            r"cd C:\Users\test; ls .\proj",
+            r"Set-Location C:\Users\test; ls proj",
+            r"ls $HOME\proj",
+            r'ls "$env:USERPROFILE\proj\src"',
+            r"ls ${env:USERPROFILE}\proj",
+            r"cmd /c dir %USERPROFILE%\proj",
+            r"git -C C:\Users\test\proj log",
+            r"& 'C:\Users\test\proj\run.ps1' -Fast",
+            r"$at = 'C:\Users\test\proj'; ls $at",
+            r"Get-Content C:\x\a.py,C:\Users\test\proj\a.py",
+            r"[IO.File]::ReadAllText('C:\Users\test\proj\a.py')",
+            r"if (Test-Path C:\Users\test\proj) { ls }",
+            "Get-ChildItem `\n  -Path C:\\Users\\test\\proj `\n  -Recurse",
+        ],
+    )
+    def test_a_word_of_powershell(self, tool, command):
+        assert _touches(_called(tool, {"command": command}))
+
+    @pytest.mark.parametrize(
+        "javascript",
+        [
+            r'tools.exec_command({cmd: "ls", workdir: "C:\\Users\\test\\proj"})',
+            r"tools.exec_command({'cmd': 'ls', 'workdir': '..\\proj'})",
+            r'tools.exec_command({cmd: "cat C:\\Users\\test\\proj\\a.py"})',
+            r'const at = "C:\\Users\\test\\proj"; run(at)',
+            r"tools.view_image({path: 'C:/Users/test/proj/a.png'})",
+        ],
+    )
+    def test_codex_javascript(self, javascript):
+        assert _touches(_called("exec", javascript))
+
+    @pytest.mark.parametrize(
+        ("tool", "given"),
+        [
+            (
+                "exec",
+                r'show({path: "\\\\wsl.localhost\\distro\\home\\x\\proj\\a.png"})',
+            ),
+            (
+                "exec",
+                r"""tools.exec_command({cmd: "ls proj",
+                workdir: "\\\\wsl.localhost\\distro\\home\\x"})""",
+            ),
+            ("Bash", {"command": r"ls '\\wsl.localhost\distro\home\x\proj\a'"}),
+            ("Read", {"file_path": "//wsl.localhost/distro/home/x/proj/a.py"}),
+        ],
+    )
+    def test_a_directory_on_a_share(self, tool, given):
+        share = r"\\wsl.localhost\distro\home\x\proj"
+        assert _touches(_called(tool, given), share)
+
+    @pytest.mark.parametrize(
+        ("command", "found"),
+        [
+            ("wsl -- bash -lc 'cd ~/proj && ls src'", False),
+            ("wsl -d Distro bash -c 'ls $HOME/proj'", False),
+            ("wsl.exe -e sh -c \"bash -c 'AT=~/proj frob'\"", False),
+            ("wsl -- bash -lc 'cd /mnt/c/Users/test/proj && ls'", True),
+            ("wsl -- bash -lc 'ls ../proj'", True),
+            ("wsl -- bash -lc 'ls ~'; ls ~/proj", True),
+            ("bash -lc 'cd ~/proj && ls'", True),
+        ],
+    )
+    @pytest.mark.parametrize("tool", ["Bash", "shell_command"])
+    def test_wsl_has_a_home_of_its_own(self, tool, command, found):
+        assert _touches(_called(tool, {"command": command})) is found
+
+    def test_a_patch_in_a_here_string(self):
+        patch_text = "*** Begin Patch\n*** Update File: src\\a,b.py\n@@\n-x\n+y\n"
+        command = f"cd ..\\proj; @'\n{patch_text}'@ | apply_patch"
+        call = _called("shell_command", {"command": command})
+        assert _touches(call, r"C:\Users\test\proj\src\a,b.py")
+
+    def test_a_share_that_does_not_answer(self, monkeypatch):
+        def realpath(path):
+            raise OSError(64, "The specified network name is no longer available")
+
+        monkeypatch.setattr(ntpath, "realpath", realpath)
+        call = _called("Read", {"file_path": r"\\srv\work\proj\a.py"})
+        assert _touches(call, r"\\srv\work\proj")
+        assert not _touches(call, r"\\srv\work\other")
+
+    @pytest.mark.parametrize("cwd", [r"C:\Users\test", "/home/x/other"])
+    @pytest.mark.parametrize(
+        "command", ["wsl -- bash -c 'cd /home/x && ls proj'", "ls /home/x/proj/a"]
+    )
+    def test_a_directory_in_wsl(self, cwd, command):
+        entry = _called("shell_command", {"command": command})
+        assert _touches(entry, "/home/x/proj", cwd)
+        inside = [_run_in("/home/x/proj/src", content_path="/nonexistent")]
+        assert PathFilter("/home/x/proj").split(inside) == (inside, [])
+
+    def test_a_backslash_is_an_escape_in_gits_bash_alone(self):
+        spaced = r"C:\Users\test\My Proj"
+        call = {"command": r"cd ~/My\ Proj && ls"}
+        assert _touches(_called("Bash", call), spaced)
+        assert not _touches(_called("PowerShell", call), spaced)
+
+    @pytest.mark.parametrize("header", ["Add File", "Update File", "Delete File"])
+    def test_a_patch_header(self, header):
+        text = f"*** Begin Patch\n*** {header}: C:\\Users\\test\\proj\\a b.py\n"
+        assert _touches(_called("apply_patch", text))
+
+    @pytest.mark.parametrize(
+        ("tool", "given"),
+        [
+            ("Read", {"file_path": r"C:\Users\test\proj-old\a.py"}),
+            ("Read", {"file_path": r"D:\Users\test\proj\a.py"}),
+            ("PowerShell", {"command": r"Write-Host 'C:\Users\test\proj\a.py is it'"}),
+            ("PowerShell", {"command": r"ls proj .\proj C:\Users\test\more\proj"}),
+            ("Bash", {"command": "wsl ls /Users/test/proj"}),
+            ("Bash", {"command": "ls /d/Users/test/proj /Users/other/proj"}),
+            ("Write", {"file_path": "x", "content": r"C:\Users\test\proj\a.py"}),
+        ],
+    )
+    def test_what_does_not_count(self, tool, given):
+        assert not _touches(_called(tool, given))
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "~/proj",
+            "~\\proj\\",
+            "/c/Users/test/proj",
+            r"$env:USERPROFILE\PROJ",
+            "c:/users/test/x/../proj",
+        ],
+    )
+    def test_ways_to_write_the_path_itself(self, path):
+        assert PathFilter(path).path.casefold() == r"c:\users\test\proj"
+        assert _touches(_called("Bash", {"command": "ls ~/proj/src"}), path)
+
+    @pytest.mark.parametrize(
+        ("path", "command"),
+        [
+            ("C:\\", r"ls C:\x"),
+            ("C:\\", "ls C:/x"),
+            (r"C:\Users\test", r"ls $env:USERPROFILE\x"),
+            (r"C:\Users", "ls ~"),
+        ],
+    )
+    def test_one_that_need_not_be_named(self, tmp_path, path, command):
+        """The scan before the reading has to let such a call through too."""
+        block = {
+            "type": "tool_use",
+            "name": "PowerShell",
+            "input": {"command": command},
+        }
+        record = {"type": "assistant", "message": {"content": [block]}}
+        f = tmp_path / "a.jsonl"
+        f.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        session = _run_in("D:\\work", content_path=str(f))
+        assert PathFilter(path).split([session]) == ([session], [])
+
+    @pytest.mark.parametrize(
+        ("path", "cwd"),
+        [
+            ("~/proj", "c:/Users/test/PROJ/src"),
+            ("~/proj", r"C:\Users\test\proj"),
+            (r"\\?\C:\Users\test\proj", r"C:\Users\test\proj"),
+            ("C:\\", "C:\\"),
+        ],
+    )
+    def test_a_session_started_inside_is_never_opened(self, path, cwd):
+        inside = [_run_in(cwd, content_path="/nonexistent")]
+        assert PathFilter(path).split(inside) == (inside, [])
 
 
 def test_the_demo_names_folders_as_the_agents_do():
