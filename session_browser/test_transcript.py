@@ -2299,6 +2299,10 @@ def _text_blocks(*texts: str) -> list[dict]:
             _v2_tool("shell", "running", input={}, content=_text_blocks("half")),
             [],
         ),
+        (
+            _v2_tool("shell", "streaming", input={}, content=_text_blocks("ha")),
+            [],
+        ),
     ],
 )
 def test_opencode_splits_a_tool_call_from_its_output(tmp_path, shape, tool, outputs):
@@ -2347,6 +2351,15 @@ def test_an_opencode_1_part_that_is_not_an_object_yields_nothing():
     assert (call.text, call.metadata) == ("?({})", {"kind": "call", "tool": "?"})
 
 
+def test_an_opencode_1_part_with_no_time_takes_its_messages():
+    part = json.dumps({"type": "text", "text": "three wombats"})
+    message = ("ses_1", "m1", json.dumps({"role": "assistant"}), OC_T0 + 1000)
+    entries = transcript_mod._opencode_entries_from_rows(
+        [(*message, part, None), (*message, part, OC_T0 + 1010)]
+    )
+    assert [e.timestamp for e in entries] == [_oc_iso(1000), _oc_iso(1010)]
+
+
 @pytest.mark.parametrize("shape", OPENCODE_SHAPES)
 def test_opencode_entries_carry_their_times(tmp_path, shape):
     session = _opencode_in(
@@ -2361,6 +2374,14 @@ def test_opencode_entries_carry_their_times(tmp_path, shape):
                 time={"created": OC_T0 + 2300, "completed": OC_T0 + 2900},
                 input={"path": "pen.txt"},
                 content=[{"type": "text", "text": "three"}],
+            ),
+            # No end recorded: the output is as late as the call, at least.
+            _v2_tool(
+                "grep",
+                "completed",
+                time={"created": OC_T0 + 2950},
+                input={},
+                content=[{"type": "text", "text": "pen 4"}],
             ),
             # Recorded with no time of its own: its row's, or its message's.
             _v2_tool("glob", "pending", input={"pattern": "*"}),
@@ -2378,7 +2399,9 @@ def test_opencode_entries_carry_their_times(tmp_path, shape):
         ("looking", _oc_iso(2000)),
         ("read", _oc_iso(2300)),
         ("three", _oc_iso(2900)),
-        ("glob", _oc_iso(2000 + row * 2)),
+        ("grep", _oc_iso(2950)),
+        ("pen 4", _oc_iso(2950)),
+        ("glob", _oc_iso(2000 + row * 3)),
     ]
     text = render_text(t, timestamps=True)
     assert text.startswith("2026-")
