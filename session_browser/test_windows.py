@@ -10,6 +10,7 @@ job.
 from __future__ import annotations
 
 import ast
+import io
 import json
 import os
 import subprocess
@@ -17,6 +18,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from session_browser import launch
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -181,3 +184,82 @@ def test_every_text_read_and_write_names_its_encoding():
     ]
     assert len(files) > 20
     assert found == []
+
+
+# -- Output -------------------------------------------------------------------
+
+# Runs the command as Windows would. The platform is changed only after
+# everything is imported: the standard library picks its own modules by it.
+AS_WINDOWS = """
+import sys
+from session_browser import cli, launch
+sys.platform = "win32"
+sys.argv = ["session-browser", *sys.argv[1:]]
+launch.main()
+"""
+
+
+def test_piped_output_is_utf8_on_windows(tmp_path):
+    # "\ud83d" is half of an emoji, which JSON can spell and UTF-8 cannot.
+    text = "the wombat’s burrow … 有袋類 \ud83d end\r\nnext"
+    records = _records(("user", "a wombat"))
+    records.append(
+        json.dumps(
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-01T10:01:00Z",
+                "message": {"role": "assistant", "content": text},
+            }
+        ).encode()
+    )
+    _claude_transcript(tmp_path, "aaaa", records)
+    done = subprocess.run(
+        [sys.executable, "-c", AS_WINDOWS, "get", "aaaa"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "USERPROFILE": str(tmp_path),
+            "XDG_CACHE_HOME": str(tmp_path / "cache"),
+            **NOT_UTF8,
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    # Nothing about the process table either: it could not be read here, and
+    # that marks nothing and says nothing.
+    assert done.stderr == b""
+    assert "the wombat’s burrow … 有袋類 \\ud83d end\r\nnext".encode() in done.stdout
+
+
+def test_a_stream_somebody_replaced_is_left_alone(monkeypatch):
+    monkeypatch.setattr(launch.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    monkeypatch.setattr(sys, "stderr", None)
+    launch.utf8_output()
+    print("wombat …")
+    assert sys.stdout.getvalue() == "wombat …\n"
+
+
+def test_a_console_keeps_its_own_encoding(monkeypatch):
+    class Console(io.TextIOWrapper):
+        def isatty(self):
+            return True
+
+    console = Console(io.BytesIO(), encoding="cp437", newline="\r\n")
+    monkeypatch.setattr(launch.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "stdout", console)
+    launch.utf8_output()
+    print("wombat …")
+    sys.stdout.flush()
+    assert console.encoding == "cp437"
+    assert console.buffer.getvalue() == b"wombat \\u2026\r\n"
+
+
+def test_output_is_left_alone_everywhere_else(monkeypatch):
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr(launch.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "stdout", stream)
+    launch.utf8_output()
+    assert (stream.encoding, stream.errors) == ("ascii", "strict")
