@@ -43,6 +43,7 @@ from session_browser import (
     launch,
     live,
     paths,
+    resume,
     transcript,
     windows,
 )
@@ -1005,6 +1006,78 @@ def test_a_brief_in_a_scratchpad_names_who_wrote_it(path):
     path = path.format(writer)
     entry = transcript.TranscriptEntry(role="user", text=f"Read {path}, please.")
     assert cli._briefed_by(_run_in("", "other"), [entry]) == (writer, path)
+
+
+# -- Handing a session on -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("cwd", "command"),
+    [
+        (r"C:\Users\a b\proj", r"cd 'C:\Users\a b\proj'; pi --session x-1"),
+        (r"D:\it's", r"cd 'D:\it''s'; pi --session x-1"),
+        (None, "pi --session x-1"),
+    ],
+)
+def test_a_resume_command_for_powershell(cwd, command, monkeypatch):
+    monkeypatch.setattr(resume.sys, "platform", "win32")
+    assert resume.resume_command("pi", "x-1", cwd) == command
+
+
+class TestClipboardOnWindows:
+    @pytest.fixture
+    def clipboard(self, monkeypatch):
+        """The clipboard calls over one real block of memory."""
+        monkeypatch.setattr(resume.platform, "system", lambda: "Windows")
+        world = FakeWindows(monkeypatch)
+        loader = windows._user32.__wrapped__
+        monkeypatch.setattr(windows, "_user32", lru_cache(maxsize=1)(loader))
+        world.text, world.calls, world.busy = None, [], False
+
+        def note(name, answer=1):
+            def call(*args):
+                world.calls.append(name)
+                return answer(*args) if callable(answer) else answer
+
+            return call
+
+        def alloc(flags, size):
+            world.block = ctypes.create_string_buffer(size)
+            return 7
+
+        def take(kind, block):
+            assert (kind, block) == (13, 7)
+            world.text = world.block.raw.decode("utf-16-le")
+            return block
+
+        for dll, name, answer in (
+            ("user32", "CreateWindowExW", 5),
+            ("user32", "DestroyWindow", 1),
+            ("user32", "OpenClipboard", lambda owner: int(not world.busy)),
+            ("user32", "EmptyClipboard", 1),
+            ("user32", "SetClipboardData", take),
+            ("user32", "CloseClipboard", 1),
+            ("kernel32", "GlobalAlloc", alloc),
+            ("kernel32", "GlobalLock", lambda block: ctypes.addressof(world.block)),
+            ("kernel32", "GlobalUnlock", 1),
+        ):
+            world._load(name=dll)._answers[name] = note(name, answer)
+        return world
+
+    def test_text_goes_as_unicode_with_windows_line_ends(self, clipboard):
+        assert resume.copy_to_clipboard("wombat › 🦘\nburrow\r\nend")
+        assert clipboard.text == "wombat › 🦘\r\nburrow\r\nend\0"
+        assert clipboard.calls[-2:] == ["CloseClipboard", "DestroyWindow"]
+
+    def test_a_clipboard_another_program_holds_is_a_no(self, clipboard):
+        clipboard.busy = True
+        assert not resume.copy_to_clipboard("wombat")
+        assert clipboard.calls[-1] == "DestroyWindow"
+
+    def test_no_clipboard_does_not_reach_the_app(self, monkeypatch):
+        monkeypatch.setattr(resume.platform, "system", lambda: "Windows")
+        monkeypatch.setattr(windows, "copy_text", lambda text: 1 / 0)
+        assert resume.copy_to_clipboard("wombat") is False
 
 
 # -- Files in use, and worker processes ---------------------------------------

@@ -1,4 +1,4 @@
-"""What this package asks of Windows itself: about processes.
+"""What this package asks of Windows itself: processes, and the clipboard.
 
 macOS and Linux answer the same questions with signal 0, ``sysctl``, ``/proc``
 and ``lsof``. None of those exist on Windows, and the first of them
@@ -132,6 +132,10 @@ def _kernel32():
         POINTER(c_size_t),
     )
     _declare(dll, "LocalFree", c_void_p, c_void_p)
+    _declare(dll, "GlobalAlloc", c_void_p, c_uint32, c_size_t)
+    _declare(dll, "GlobalFree", c_void_p, c_void_p)
+    _declare(dll, "GlobalLock", c_void_p, c_void_p)
+    _declare(dll, "GlobalUnlock", c_int32, c_void_p)
     return dll
 
 
@@ -344,3 +348,68 @@ def _read(handle: int, base: int | None, offset: int, kind):
         handle, base + offset, byref(value), ctypes.sizeof(value), byref(got)
     )
     return value if ok and got.value == ctypes.sizeof(value) else None
+
+
+# -- Clipboard ----------------------------------------------------------------
+
+_UNICODE_TEXT = 13
+_MOVEABLE = 0x2
+
+
+@lru_cache(maxsize=1)
+def _user32():
+    dll = ctypes.WinDLL("user32", use_last_error=True)
+    _declare(dll, "OpenClipboard", c_int32, c_void_p)
+    _declare(dll, "CloseClipboard", c_int32)
+    _declare(dll, "EmptyClipboard", c_int32)
+    _declare(dll, "SetClipboardData", c_void_p, c_uint32, c_void_p)
+    _declare(
+        dll,
+        "CreateWindowExW",
+        c_void_p,
+        c_uint32,
+        ctypes.c_wchar_p,
+        ctypes.c_wchar_p,
+        c_uint32,
+        *[c_int32] * 4,
+        *[c_void_p] * 4,
+    )
+    _declare(dll, "DestroyWindow", c_int32, c_void_p)
+    return dll
+
+
+def copy_text(text: str) -> bool:
+    """Put *text* on the clipboard. Whether it is there now.
+
+    Not ``clip.exe``, which reads its input in the console's code page: this
+    app writes UTF-8, and copies "›" and "×" out of its own screen.
+    """
+    user32, kernel32 = _user32(), _kernel32()
+    data = (text.replace("\r\n", "\n").replace("\n", "\r\n") + "\0").encode(
+        "utf-16-le", "surrogatepass"
+    )
+    # An owner is needed: SetClipboardData fails for a clipboard emptied by
+    # nobody. A window of the built-in STATIC class, never shown, is enough.
+    owner = user32.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, *[None] * 4)
+    if not owner:
+        return False
+    try:
+        if not user32.OpenClipboard(owner):
+            return False  # another program has it open this moment
+        try:
+            user32.EmptyClipboard()
+            block = kernel32.GlobalAlloc(_MOVEABLE, len(data))
+            if not block:
+                return False
+            address = kernel32.GlobalLock(block)
+            if address:
+                ctypes.memmove(address, data, len(data))
+                kernel32.GlobalUnlock(block)
+                if user32.SetClipboardData(_UNICODE_TEXT, block):
+                    return True  # the block is the clipboard's now
+            kernel32.GlobalFree(block)
+            return False
+        finally:
+            user32.CloseClipboard()
+    finally:
+        user32.DestroyWindow(owner)

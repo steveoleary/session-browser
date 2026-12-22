@@ -8,6 +8,7 @@ import platform
 import re
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 from . import compressed
@@ -183,9 +184,13 @@ def resume_command(
         id=shlex.quote(session_id),
         flags="".join(f" {shlex.quote(flag)}" for flag in flags),
     )
-    if cwd:
-        return f"cd {shlex.quote(cwd)} && {cmd}"
-    return cmd
+    if not cwd:
+        return cmd
+    if sys.platform == "win32":
+        # For PowerShell, the shell Windows Terminal opens: its older half has
+        # no "&&", and cmd's cd stays on its drive. Git Bash runs it too.
+        return "cd '{}'; {}".format(cwd.replace("'", "''"), cmd)
+    return f"cd {shlex.quote(cwd)} && {cmd}"
 
 
 def copy_to_clipboard(text: str) -> bool:
@@ -207,6 +212,14 @@ def copy_to_clipboard(text: str) -> bool:
                 except FileNotFoundError:
                     continue
             else:
+                return False
+        elif system == "Windows":
+            try:
+                from . import windows
+
+                return windows.copy_text(text)
+            except Exception as exc:
+                log.debug("could not reach the clipboard: %s", exc)
                 return False
         else:
             return False
