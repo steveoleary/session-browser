@@ -13,35 +13,34 @@ from __future__ import annotations
 import sys
 
 
-def utf8_output() -> None:
-    """Print as UTF-8 on Windows, where Python does not by default.
+def set_output() -> None:
+    """Say how standard output and error write what their encoding cannot.
 
-    To a console it already does. To a pipe or a file, which is how an agent
-    reads this command, it writes the ANSI code page: cp1252 turned "…" into
-    a byte no reader expects and raised on any script it lacks. macOS and
-    Linux are left as they are.
+    A transcript can hold half of a surrogate pair, which no encoding can
+    write, and any character that a terminal's own cannot. Strict, one of them
+    ended the whole answer in a traceback. It prints as its escape, which is
+    how JSON output has it anyway.
 
-    A lone surrogate, which a transcript can hold and UTF-8 cannot, prints as
-    its escape. Line ends are left alone too, since a tool's output captured
-    on Windows ends its lines "\\r\\n" already and would come out "\\r\\r\\n".
+    Windows needs more, because a pipe or a file there, which is how an agent
+    reads this command, gets the ANSI code page: cp1252 turned "…" into a byte
+    no reader expects. So it gets UTF-8, with line ends left alone: a tool's
+    output captured on Windows ends its lines "\\r\\n" already, and would come
+    out "\\r\\r\\n".
 
     A stream somebody replaced is theirs: one with no ``reconfigure`` is not
     touched, nor is the None that a windowless Python has.
     """
-    if sys.platform != "win32":
-        return
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is None:
             continue
-        if stream.isatty():
-            reconfigure(errors="backslashreplace")
-        else:
-            reconfigure(encoding="utf-8", errors="backslashreplace", newline="\n")
+        reconfigure(errors="backslashreplace")
+        if sys.platform == "win32" and not stream.isatty():
+            reconfigure(encoding="utf-8", newline="\n", errors="backslashreplace")
 
 
 def main() -> None:
-    utf8_output()
+    set_output()
     if len(sys.argv) > 1:
         from .cli import run_cli
 

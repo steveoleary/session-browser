@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import difflib
-import io
 import json
 import os
 import re
@@ -467,11 +466,6 @@ def _normalize_argv(argv: list[str]) -> list[str]:
 
 def run_cli(argv: list[str]) -> int:
     args = build_parser().parse_args(_normalize_argv(argv))
-    # A transcript can hold half of a surrogate pair, which no encoding can
-    # write: strict, one in any message ended the whole answer in a traceback.
-    # It prints as its escape, as JSON has it anyway.
-    if isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(errors="backslashreplace")
     try:
         return args.handler(args)
     except CliError as exc:

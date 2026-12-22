@@ -414,7 +414,7 @@ def test_a_stream_somebody_replaced_is_left_alone(monkeypatch):
     monkeypatch.setattr(launch.sys, "platform", "win32")
     monkeypatch.setattr(sys, "stdout", io.StringIO())
     monkeypatch.setattr(sys, "stderr", None)
-    launch.utf8_output()
+    launch.set_output()
     print("wombat …")
     assert sys.stdout.getvalue() == "wombat …\n"
 
@@ -427,19 +427,22 @@ def test_a_console_keeps_its_own_encoding(monkeypatch):
     console = Console(io.BytesIO(), encoding="cp437", newline="\r\n")
     monkeypatch.setattr(launch.sys, "platform", "win32")
     monkeypatch.setattr(sys, "stdout", console)
-    launch.utf8_output()
+    launch.set_output()
     print("wombat …")
     sys.stdout.flush()
     assert console.encoding == "cp437"
     assert console.buffer.getvalue() == b"wombat \\u2026\r\n"
 
 
-def test_output_is_left_alone_everywhere_else(monkeypatch):
+def test_a_pipe_keeps_its_own_encoding_everywhere_else(monkeypatch):
     stream = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
     monkeypatch.setattr(launch.sys, "platform", "linux")
     monkeypatch.setattr(sys, "stdout", stream)
-    launch.utf8_output()
-    assert (stream.encoding, stream.errors) == ("ascii", "strict")
+    launch.set_output()
+    print("wombat …")
+    sys.stdout.flush()
+    assert stream.encoding == "ascii"
+    assert stream.buffer.getvalue().split() == [b"wombat", b"\\u2026"]
 
 
 # -- Processes ----------------------------------------------------------------

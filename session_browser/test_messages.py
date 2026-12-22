@@ -9,6 +9,7 @@ from itertools import pairwise
 
 import pytest
 
+from session_browser import launch
 from session_browser.cli import run_cli
 from session_browser.discovery import Session
 from session_browser.test_cli import _help_contract, _key_union, _text_columns
@@ -476,17 +477,22 @@ class TestOutput:
         columns = _text_columns(_help_contract("messages", capsys)[1], "messages")
         assert all(len(row.split("\t")) == len(columns) for row in out.splitlines())
 
-    def test_half_a_surrogate_pair_does_not_end_the_answer(self, cli, capsys):
+    def test_half_a_surrogate_pair_does_not_end_the_answer(
+        self, cli, monkeypatch, capsys
+    ):
         """No encoding can write one, and a transcript can hold one. Every
         command that prints text shares the cure."""
         cli.add("a", [("user", "05T10:00", "bad \ud83d wombat")])
         assert texts(cli()) == ["bad \ud83d wombat"]
-        assert cli("--format", "text").endswith("\tbad \\ud83d wombat\n")
         path = cli.path / "out.txt"
         cli("--format", "text", "--output", str(path))
-        assert path.read_text().endswith("\tbad \\ud83d wombat\n")
-        for argv in (["get", "claude:a"], ["search", "wombat"]):
-            assert run_cli([*argv, "--format", "text"]) == 0
+        assert path.read_text(encoding="utf-8").endswith("\tbad \\ud83d wombat\n")
+        for argv in (["messages"], ["get", "claude:a"], ["search", "wombat"]):
+            command = ["session-browser", *argv, "--format", "text"]
+            monkeypatch.setattr("sys.argv", command)
+            with pytest.raises(SystemExit) as done:
+                launch.main()
+            assert not done.value.code
             assert "bad \\ud83d wombat" in capsys.readouterr().out
 
     def test_an_unreadable_session_is_skipped_and_named(self, talks):
