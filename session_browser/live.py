@@ -36,6 +36,7 @@ time where lsof is asked a process at a time.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import subprocess
@@ -464,7 +465,12 @@ def _process_folders(pids: list[int]) -> dict[int, str]:
 def _realpath(path: str) -> str:
     # normcase is what makes two spellings of one Windows path compare equal,
     # and leaves a path as it is everywhere else.
-    return os.path.normcase(os.path.realpath(path)) if path else ""
+    if not path:
+        return ""
+    # Windows raises, of a share whose server does not answer.
+    with contextlib.suppress(OSError):
+        path = os.path.realpath(path)
+    return os.path.normcase(path)
 
 
 def is_live(session: Session) -> bool:

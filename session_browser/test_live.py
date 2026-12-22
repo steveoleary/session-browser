@@ -151,6 +151,21 @@ class TestFillLive:
             fill_live(sessions)
         assert [s.live for s in sessions] == [True, None, None, True]
 
+    def test_a_folder_the_disk_will_not_answer_for_ends_nothing(self, monkeypatch):
+        """As Windows says of a share whose server is away."""
+
+        def realpath(path):
+            raise OSError(64, "The specified network name is no longer available")
+
+        when = "2026-11-20T10:05:00+00:00"
+        session = Session(id="ses_a", provider="opencode", cwd="/w", updated_at=when)
+        a, b = _running(("opencode", ("opencode",)))
+        monkeypatch.setattr(live.os.path, "realpath", realpath)
+        place = {100: (live._realpath("/w"), 0.0)}
+        with a, b, patch.object(live, "_process_places", return_value=place):
+            fill_live([session])
+        assert session.live is True
+
     def test_a_process_that_names_its_session_is_not_placed_by_folder(self):
         sessions = [
             Session(
