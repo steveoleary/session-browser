@@ -519,6 +519,14 @@ class TestPiDelete:
             deletion.plan_delete(session, [])
         assert seen == ["/Users/test/project"]
 
+    def test_one_opened_while_the_question_was_up_is_kept(self, home, monkeypatch):
+        session = _pi_session(home)
+        plan = deletion.plan_delete(session, [session])
+        monkeypatch.setattr(deletion, "_pi_running_in", lambda cwd: True)
+        with pytest.raises(DeleteRefused, match="pi is running"):
+            deletion.delete_session(plan)
+        assert Path(session.content_path).exists()
+
     def test_a_transcript_outside_the_sessions_tree_is_refused(self, home):
         stray = Session(
             id=PI_ID,

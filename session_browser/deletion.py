@@ -44,9 +44,10 @@ A subagent is never deleted on its own -- its parent's transcript still holds
 the spawning call -- and a session that is still running is refused, since
 its process would go on appending to a transcript that no longer exists, or
 hold a thread its own tool was just asked to remove. Running is asked afresh
-of ``live`` at the moment of the delete, for every provider, and when an agent
-is running that will not say what it holds the delete is refused as well. Pi's
-check below goes further, since a Pi process rarely names the session it holds.
+of ``live``, for every provider, when a delete is planned and again when it is
+carried out, and an agent that is running and will not say what it holds
+refuses it as well. Pi's check goes further, since a Pi process rarely names
+the session it holds.
 """
 
 from __future__ import annotations
@@ -118,19 +119,7 @@ def plan_delete(session: Session, sessions: Iterable[Session]) -> DeletePlan:
         raise DeleteRefused(
             "This is a subagent; delete the session that spawned it instead"
         )
-    unknown = live.fill_live([session], refresh=True)
-    if session.live:
-        raise DeleteRefused(
-            f"This session is still running, {live.describe(session)}; exit it first"
-        )
-    if session.provider in unknown:
-        # On Windows that is ordinary, for an agent run as administrator, and
-        # closing one costs less than a session deleted under it.
-        # What to do comes first: a narrow terminal cuts the line short.
-        raise DeleteRefused(
-            f"{session.provider} may have this open, so exit it first: "
-            f"cannot tell {unknown[session.provider]}"
-        )
+    _refuse_if_open(session)
     subagents = _count_descendants(session, sessions)
     if session.provider == "claude":
         return _plan_claude(session, subagents)
@@ -145,8 +134,29 @@ def plan_delete(session: Session, sessions: Iterable[Session]) -> DeletePlan:
     raise DeleteRefused(f"Deleting {session.provider} sessions is not supported yet")
 
 
+def _refuse_if_open(session: Session) -> None:
+    """Raise DeleteRefused when an agent has *session* open, or may have."""
+    unknown = live.fill_live([session], refresh=True)
+    if session.live:
+        raise DeleteRefused(
+            f"This session is still running, {live.describe(session)}; exit it first"
+        )
+    if session.provider in unknown:
+        # On Windows that is ordinary, for an agent run as administrator, and
+        # closing one costs less than a session deleted under it.
+        # What to do comes first: a narrow terminal cuts the line short.
+        raise DeleteRefused(
+            f"{session.provider} may have this open, so exit it first: "
+            f"cannot tell {unknown[session.provider]}"
+        )
+    if session.provider == "pi" and session.cwd and _pi_running_in(session.cwd):
+        raise DeleteRefused("pi is running in this session's directory; exit it first")
+
+
 def delete_session(plan: DeletePlan) -> str:
-    """Carry out *plan*. Returns a status line, or raises DeleteFailed."""
+    """Carry out *plan*. Returns a status line, or raises DeleteFailed, or
+    DeleteRefused if an agent has opened the session since it was planned."""
+    _refuse_if_open(plan.session)
     try:
         if plan.command:
             return _run_provider_delete(plan)
@@ -412,8 +422,6 @@ def _plan_pi(session: Session, subagents: int) -> DeletePlan:
         or transcript.parent.parent != agent / "sessions"
     ):
         raise DeleteRefused(f"Unexpected transcript location: {transcript}")
-    if session.cwd and _pi_running_in(session.cwd):
-        raise DeleteRefused("pi is running in this session's directory; exit it first")
     sidecars = sorted(_pi_extension_files(agent, session.id))
     # Extension state first and the transcript last, as for Claude: a
     # failure part-way leaves the session listed, where it can be retried.
