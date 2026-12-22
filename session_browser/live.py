@@ -152,8 +152,13 @@ def running_below(shell: int) -> AgentProcess | None:
 
 def _npm_package(script: str) -> str:
     """The npm package *script* is installed in, without its scope, or ""."""
-    path = "/" + script.lower().replace("\\", "/")  # it may be a relative one
-    _, installed, inside = path.rpartition("/node_modules/")
+    import ntpath
+
+    # What npx starts, it starts by way of the folder of commands:
+    # node_modules\.bin\\..\@scope\package\cli.js.
+    path = ntpath.normpath(script.lower()).replace("\\", "/")
+    # With a slash in front, since it may be a relative one.
+    _, installed, inside = f"/{path}".rpartition("/node_modules/")
     if not installed:
         return ""
     if inside.startswith("@"):

@@ -731,6 +731,10 @@ NPM = r"C:\Users\test\AppData\Roaming\npm\node_modules"
         ([NODE, NPM + r"\frob\pi-coding-agent\cli.js"], ""),
         (["node", r"C:\src\pi-coding-agent\build.js"], ""),
         (["node", r"node_modules\@x\pi-coding-agent\dist\cli.js"], "pi"),
+        # npx's, from npm's .cmd and from its .ps1.
+        (["node", NPM + r"\.bin\\..\@x\pi-coding-agent\dist\cli.js"], "pi"),
+        (["node", NPM + r"\.bin/../@x/pi-coding-agent/dist/cli.js"], "pi"),
+        (["node", r"C:\src\pi-coding-agent\.bin\\..\cli.js"], ""),
         # pnpm keeps the package below a folder named for its version.
         (
             ["node", NPM + r"\.pnpm\@x+pi@1\node_modules\@x\pi-coding-agent\cli.js"],
