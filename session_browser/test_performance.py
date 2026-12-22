@@ -530,6 +530,31 @@ class TestProcessRouting:
         assert counts["process_pool_sessions"] == 0
 
 
+@pytest.mark.skipif(not rg_available(), reason="ripgrep absent")
+class TestTouchesReadsOnlyWhatItMust:
+    """The one filter that reads transcripts, on the command that otherwise
+    opens none."""
+
+    def test_nothing_is_loaded_when_no_text_holds_the_name(self, measured):
+        counts = measured["cli.stats.touches"]
+        assert counts["rg_subprocess_calls"] == 1
+        assert counts["entry_cache_loads"] == counts["transcripts_parsed"] == 0
+        assert counts["corpus_bytes_read"] == 0
+
+    def test_only_sessions_that_hold_the_name_are_loaded(self, measured):
+        counts, search = (
+            measured[name] for name in ("cli.stats.touches.rare", "cli.search.rare")
+        )
+        assert counts["entry_cache_loads"] == search["entry_cache_loads"] > 0
+        assert counts["transcripts_parsed"] == 0
+
+    def test_many_are_read_on_worker_processes(self, measured):
+        counts = measured["cli.stats.touches.common"]
+        assert counts["process_pool_sessions"] == counts["entry_cache_loads"]
+        assert counts["entry_cache_loads"] == _file_sessions()
+        assert counts["transcripts_parsed"] == 0
+
+
 class TestTheCorpusCoversEveryCodexEra:
     """The workloads can only guard shapes the corpus actually contains.
 

@@ -95,6 +95,7 @@ from . import (
     entry_cache,
     scan_memo,
     shell_commands,
+    touches,
     transcript,
 )
 
@@ -273,6 +274,7 @@ def instrumented(
     real_file_may_match = transcript._file_may_match
     real_search_entries = transcript._search_entries
     real_probe = transcript._probe_in_processes
+    real_map_in_processes = transcript._map_in_processes
     real_ticking_rows = transcript._ticking_rows
     real_rg = transcript._rg_candidate_paths
     real_decompress = compressed._decompress
@@ -452,6 +454,12 @@ def instrumented(
         ledger.add("process_pool_sessions", len(pairs))
         return transcript._PROC_FALLBACK
 
+    def recording_map_in_processes(worker, jobs, cancelled, tick=None):
+        # What the two recorders above leave over: --touches, whose jobs are
+        # (filter, batch of sessions).
+        ledger.add("process_pool_sessions", sum(len(job[1]) for _, job in jobs))
+        return transcript._PROC_FALLBACK
+
     def no_rg(sessions, needles):
         return None
 
@@ -470,6 +478,7 @@ def instrumented(
     transcript._file_may_match = counting_file_may_match
     transcript._search_entries = counting_search_entries
     transcript._probe_in_processes = recording_probe_in_processes
+    transcript._map_in_processes = recording_map_in_processes
     transcript._ticking_rows = counting_ticking_rows
     compressed._decompress = counting_decompress
     compressed._stream = counting_stream
@@ -496,6 +505,7 @@ def instrumented(
         transcript._file_may_match = real_file_may_match
         transcript._search_entries = real_search_entries
         transcript._probe_in_processes = real_probe
+        transcript._map_in_processes = real_map_in_processes
         transcript._ticking_rows = real_ticking_rows
         transcript._rg_candidate_paths = real_rg
         compressed._decompress = real_decompress
@@ -2051,6 +2061,31 @@ def workloads(ledger: WorkLedger) -> list[Workload]:
             lambda: _after_append(ledger, stats),
         ),
         Workload(
+            "cli.stats.touches",
+            "--touches opens no session that started inside its path, and "
+            "rules the others out by one scan for the path's name: here no "
+            "text holds it, so nothing is loaded and nothing parsed.",
+            warm(lambda: _cli("stats", "--touches", "/Users/perf/project0")),
+            needs_rg=True,
+        ),
+        Workload(
+            "cli.stats.touches.rare",
+            "Only the sessions whose text holds the path's name are loaded to "
+            "read their calls, once each: the loads are cli.search.rare's.",
+            warm(lambda: _cli("stats", "--touches", f"/Users/perf/{QUERY_RARE}")),
+            needs_rg=True,
+        ),
+        Workload(
+            "cli.stats.touches.common",
+            "A path named by a word that is in every session is the worst case. "
+            "Each is loaded once and none is parsed, and above the threshold "
+            "their calls are read on worker processes: process_pool_sessions "
+            "falling to zero means that is back in one process, at over twice "
+            "the time.",
+            warm(lambda: _cli("stats", "--touches", f"/Users/perf/{QUERY_COMMON}")),
+            needs_rg=True,
+        ),
+        Workload(
             "cli.stats.stateless",
             _STATELESS + "Statistics come from discovery metadata alone: no "
             "transcript may be parsed to produce them, and the read volume "
@@ -2541,6 +2576,32 @@ def loop_probes(root: Path) -> list[LoopProbe]:
             "for (const r of rs) text(r.output);\n)",
         )
 
+    # Made here, not in the probe: making one asks this machine's disk what its
+    # symlinks are, and macOS has a few that Linux has not.
+    frob = touches.PathFilter("/q/frob")
+
+    def touches_calls() -> None:
+        # Calls that write the name and are none of them inside the path, so
+        # every one is read to its end, among more that never write it.
+        given = [
+            {"command": f"cd /p/{i} && ls -la other/frob | head > out{i}.txt"}
+            if i % 2
+            else {"file_path": f"/p/{i}/frob", "limit": i}
+            for i in range(40)
+        ]
+        texts = [("Bash" if i % 2 else "Read", v) for i, v in enumerate(given)]
+        calls = [(tool, f"{tool}({json.dumps(value)})") for tool, value in texts]
+        calls += [("Read", f'Read({{"file_path": "/p/{i}"}})') for i in range(80)]
+        calls += [
+            ("exec", f'exec(tools.exec_command({{cmd: "ls frob", workdir: "/p/{i}"}}))')
+            for i in range(10)
+        ]
+        entries = [
+            transcript.TranscriptEntry("tool", text, "", {"kind": "call", "tool": tool})
+            for tool, text in calls
+        ]
+        frob.named_in(entries, "/p")
+
     return [
         LoopProbe(
             "loop.parse_jsonl",
@@ -2623,6 +2684,12 @@ def loop_probes(root: Path) -> list[LoopProbe]:
             "makes the tokens and one reads them; a scan of the source per "
             "command found would show here.",
             codex_scripts,
+        ),
+        LoopProbe(
+            "loop.touches",
+            "Reading calls for --touches. A call that never writes the path's "
+            "name costs one test; one that does is taken apart once.",
+            touches_calls,
         ),
     ]
 
