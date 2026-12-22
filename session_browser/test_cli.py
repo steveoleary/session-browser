@@ -566,7 +566,10 @@ class TestHelpOutputContracts:
         assert run_cli(["list", "--model", "opus"]) == 0
         data = json.loads(capsys.readouterr().out)
         assert data["sessions"] == []
-        assert any("1 session(s) record no model" in w for w in data["warnings"])
+        (warning,) = data["warnings"]
+        assert "1 session(s) record no model" in warning
+        # 2.x does record one, and is found by it.
+        assert "Claude and OpenCode 1.x never do" in warning
 
     def test_stats_counts_subagents_and_declares_their_shape(
         self, monkeypatch, capsys, sessions, tmp_path

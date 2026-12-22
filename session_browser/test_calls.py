@@ -260,6 +260,14 @@ class TestCommand:
         )
         assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
 
+    def test_sessions_come_newest_first_unless_asked_otherwise(self, cli):
+        def order(*argv):
+            calls = cli("--command", "frob list", *argv)["calls"]
+            return list(dict.fromkeys(c["id"] for c in calls))
+
+        assert order() == ["claude:ses_claude", "codex:ses_codex"]
+        assert order("--sort", "oldest") == ["codex:ses_codex", "claude:ses_claude"]
+
     def test_an_option_can_come_before_the_pattern(self, cli):
         payload = cli("--tool", "Read", "frob", "--errors")
         assert payload["pattern"] == "frob"
@@ -309,6 +317,10 @@ class TestCodexFailures:
 
     def test_of_two_calls_that_ran_it_the_later_one_failed(self, failed):
         assert failed(["'frob a'"], ["'frob a'"], ("frob a", 2)) == [(1, "frob a", 2)]
+
+    def test_so_it_is_when_neither_is_the_call_it_follows(self, failed):
+        steps = (["'frob a'"], ["'frob a'"], ["'frob b'"], ("frob a", 2))
+        assert failed(*steps) == [(1, "frob a", 2)]
 
     def test_it_can_outlive_the_call_after_it(self, failed):
         steps = (["'frob serve'"], ["'frob a'", "`frob show ${id}`"])
@@ -461,6 +473,10 @@ class TestPatternThatIsAnId:
             f"session-browser calls --session {session} --tool exec"
         )
 
+    def test_what_to_run_instead_keeps_the_command_asked_for(self, cli):
+        (warning,) = cli("ses_claude", "--command", "frob list")["warnings"]
+        assert warning.endswith("--session claude:ses_claude --command 'frob list'")
+
     def test_text_says_it_on_stderr(self, cli, capsys):
         assert run_cli(["calls", "ses_codex", "--format", "text"]) == 0
         captured = capsys.readouterr()
@@ -475,6 +491,10 @@ class TestPatternThatIsAnId:
         many = [Session(id=f"worker-{n}", provider="pi") for n in range(9)]
         monkeypatch.setattr("session_browser.cli.discover_all", lambda *a, **k: many)
         assert cli("worker-")["warnings"] == []
+        del many[6:]
+        assert cli("worker-")["warnings"] == []
+        del many[5:]
+        assert len(cli("worker-")["warnings"]) == 1
         assert len(cli("worker-3")["warnings"]) == 1
 
     def test_a_pattern_for_a_named_session_is_what_it_says(self, cli):

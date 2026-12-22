@@ -120,6 +120,24 @@ class TestSplitting:
     def test_nested_commands_are_found_once(self, script):
         assert lines(script).count("frob a") == 1
 
+    @pytest.mark.parametrize(
+        ("script", "expected"),
+        [
+            ("case x in x) frob a\nesac\nfrob b", ["frob a", "frob b"]),
+            ("coproc frob a", ["frob a"]),
+            ('bash --rcfile x -c "frob a"', ["bash --rcfile x -c frob a", "frob a"]),
+            ('echo "`frob \\"a;b\\"`"', ['echo `frob \\"a;b\\"`', "frob a;b"]),
+        ],
+    )
+    def test_words_that_only_introduce_a_command(self, script, expected):
+        assert lines(script) == expected
+
+    def test_an_array_belongs_to_its_commands_text(self):
+        assert [c.text for c in split_script("declare -a q=(x y); frob")] == [
+            "declare -a q=(x y)",
+            "frob",
+        ]
+
     def test_nested_commands_follow_the_one_that_holds_them(self):
         assert lines("one $(two `three`) | four") == [
             "one $(two `three`)",
@@ -211,6 +229,13 @@ class TestWrappers:
             "caffeinate -i -t 60",
             "stdbuf -oL -e 0",
             "sudo env A=1 nohup nice -n 5",
+            # One option each, whose value would pass for the command.
+            *(f"sudo -{letter} x" for letter in "ughpCDRrtTU"),
+            *(f"env -{letter} x" for letter in "uCP"),
+            *(f"xargs -{letter} x" for letter in "adEIJLnPRSs"),
+            "sudo --chdir x --close-from 3",
+            "env --chdir x --unset y",
+            "xargs --arg-file x --delimiter y",
         ],
     )
     def test_the_wrapped_command_is_the_command(self, prefix):
@@ -260,6 +285,9 @@ class TestAfter:
         assert command.after(["git"]) == ("log", "-3")
         assert command.after(["git", "log"]) == ("-3",)
         assert command.after(["git", "-C", "/p"]) is not None
+        for option in ("--attr-source HEAD", "--config-env a.b=C"):
+            (command,) = split_script(f"git {option} log")
+            assert command.after(["git", "log"]) == ()
         assert split_script("git --version")[0].after(["git"]) == ("--version",)
         assert split_script("frob -C /p log")[0].after(["frob", "log"]) is None
 
@@ -403,6 +431,14 @@ class TestCallScripts:
                 (
                     "const notes = ['frob is slow', 'try again'];\n"
                     "await tools.exec_command({cmd: 'frob a'}); text('all done')"
+                ),
+                ["frob a"],
+            ),
+            (
+                # What only text() is called with is shown, not run.
+                (
+                    "const cmd = 'frob a'; text('frob is slow');\n"
+                    "await tools.exec_command({cmd})"
                 ),
                 ["frob a"],
             ),
