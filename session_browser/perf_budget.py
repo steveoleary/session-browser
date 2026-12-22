@@ -1968,6 +1968,14 @@ def workloads(ledger: WorkLedger) -> list[Workload]:
             lambda: _with_dated_transcripts(ledger, warm(messages_week)),
         ),
         Workload(
+            "cli.messages.cold",
+            "messages over a whole history nothing has cached. What it lacks "
+            "is parsed before any session is read, in worker processes as a "
+            "search does it: process_pool_stores is the file-backed session "
+            "count. Zero means each was parsed as it came up, on one core.",
+            lambda: _cli("messages"),
+        ),
+        Workload(
             "cli.messages.stateless",
             _STATELESS + "messages must parse the sessions that can hold "
             "something said in its window, once each, and no other: "
