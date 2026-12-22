@@ -3224,11 +3224,11 @@ def _codex_failures(
     *scripts* are (call's entry index, script) in transcript order. A Codex
     exec call runs a batch of them and its output only ever says "Script
     completed"; one that failed is recorded as an entry of its own, which
-    names the script and not the call. So it belongs to the latest call before
-    it that ran that very text -- the entry can follow its call's output, when
-    the command outlived the wait for it. Text the call left partly to code
-    cannot be compared whole, so it is tried only against the batch the entry
-    directly follows."""
+    names the script and not the call. So it belongs to the call it directly
+    follows, when that ran this text or text code could have made into it, and
+    else to the latest call before it that ran this very text: the entry can
+    come after later calls, when the command outlived the wait for it. Text
+    left partly to code is no evidence that far back."""
     failed: dict[int, int] = {}
     unanswered: dict[str, list[int]] = {}
     batch: list[int] = []
@@ -3250,13 +3250,19 @@ def _codex_failures(
             code = meta.get("exit_code")
             status = "failed" if code is None else f"exit {code}"
             recorded = entry.text.partition(f" [{status}]")[0]
-            if same := unanswered.get(recorded):
-                failed[same.pop()] = i
-                continue
-            for n in batch:
-                if n not in failed and _could_be(scripts[n][1], recorded):
-                    failed[n] = i
-                    break
+            same = unanswered.get(recorded, [])
+            while same and same[-1] in failed:
+                same.pop()
+            ran = same[-1] if same else None
+            if ran not in batch:
+                fits = (
+                    n
+                    for n in batch
+                    if n not in failed and _could_be(scripts[n][1], recorded)
+                )
+                ran = next(fits, ran)
+            if ran is not None:
+                failed[ran] = i
     return failed
 
 

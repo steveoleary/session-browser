@@ -238,6 +238,85 @@ class TestCommand:
         assert "command" not in payload
 
 
+class TestCodexFailures:
+    """Which of the scripts Codex ran a failure belongs to. The entry that
+    records one names its text, and neither the call nor the batch."""
+
+    @pytest.fixture
+    def failed(self, tmp_path, monkeypatch, capsys):
+        def run(*steps):
+            """Each step is a call's scripts, as JavaScript, or a failure's
+            (script, exit code). Returns (which call, command, exit code)
+            for each command marked failed."""
+            records = []
+            for n, step in enumerate(steps):
+                if isinstance(step, tuple):
+                    records.append(_failed(*step, "boom"))
+                    continue
+                runs = (f"await tools.exec_command({{cmd: {js}}});" for js in step)
+                records += [_exec(f"c{n}", " ".join(runs)), _completed(f"c{n}")]
+            path = _jsonl(tmp_path / "c.jsonl", records)
+            session = Session(id="ses_c", provider="codex", content_path=path)
+            monkeypatch.setattr(
+                "session_browser.cli.discover_all", lambda *a, **k: [session]
+            )
+            assert run_cli(["calls", "--command", "frob"]) == 0
+            calls = json.loads(capsys.readouterr().out)["calls"]
+            order = sorted({c["entry_index"] for c in calls})
+            return [
+                (order.index(c["entry_index"]), c["command"], c["exit_code"])
+                for c in calls
+                if c["is_error"]
+            ]
+
+        return run
+
+    def test_the_call_it_follows_comes_before_an_older_one_of_the_same_text(
+        self, failed
+    ):
+        # The first call ran this very text, and it went well.
+        assert failed(["'frob show 7'"], ["`frob show ${id}`"], ("frob show 7", 4)) == [
+            (1, "frob show ${id}", 4)
+        ]
+
+    def test_of_two_calls_that_ran_it_the_later_one_failed(self, failed):
+        assert failed(["'frob a'"], ["'frob a'"], ("frob a", 2)) == [(1, "frob a", 2)]
+
+    def test_it_can_outlive_the_call_after_it(self, failed):
+        steps = (["'frob serve'"], ["'frob a'", "`frob show ${id}`"])
+        assert failed(*steps, ("frob serve", 9)) == [(0, "frob serve", 9)]
+
+    def test_two_of_one_batch_can_fail(self, failed):
+        batch = ["`frob show ${a}`", "`frob show ${b}`"]
+        assert failed(batch, ("frob show 1", 1), ("frob show 2", 2)) == [
+            (0, "frob show ${a}", 1),
+            (0, "frob show ${b}", 2),
+        ]
+
+    def test_the_same_text_can_fail_twice(self, failed):
+        steps = (["'frob a'"], ["'frob a'"], ("frob a", 1), ("frob a", 2))
+        assert failed(*steps) == [(0, "frob a", 2), (1, "frob a", 1)]
+
+    def test_one_without_an_exit_code_failed_too(self, failed):
+        assert failed(["'frob a'"], ("frob a", None)) == [(0, "frob a", None)]
+
+    @pytest.mark.parametrize(
+        ("script", "recorded"),
+        [
+            ("`frob show ${id} --all`", "frob show 7 --brief"),
+            ("`frob show ${id}`", "frob list 7"),
+            ("'frob show'", "frob show 7"),
+        ],
+    )
+    def test_text_it_could_not_have_become_is_not_its_failure(
+        self, failed, script, recorded
+    ):
+        assert failed([script], (recorded, 1)) == []
+
+    def test_text_left_to_code_is_no_evidence_further_back(self, failed):
+        assert failed(["`frob show ${id}`"], ["'frob a'"], ("frob show 7", 1)) == []
+
+
 class TestSession:
     def test_every_call_of_a_named_session_without_a_pattern(self, cli):
         payload = cli("--session", "ses_cl", "--tool", "bash")
