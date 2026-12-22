@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+#
+# Refuse a commit that CI would fail on sight: Python with a ruff finding in it, or
+# not formatted.
+#
+# The edit hook in .claude/settings.json sees only what Claude Code's own editing
+# tools write. A file changed from a shell, by another agent or by hand goes past
+# it, and CI on main once stayed red for five weeks over a single line.
+#
+# What is read is the STAGED text of the files in this commit. An unfinished edit
+# beside it is not in the commit, and neither is a fix that was not added.
+#
+# Only the ruff of the checkout's own .venv will do, since what counts as formatted
+# changes between versions and CI has the one in uv.lock. Without it nothing is
+# checked, and this says so.
+#
+# Escape hatch is git's own: `git commit --no-verify`.
+
+set -uo pipefail
+
+top="$(git rev-parse --show-toplevel)" && cd "$top" || exit 1
+staged="$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR -- '*.py')"
+[ -n "$staged" ] || exit 0
+
+# A linked worktree may have no environment of its own. The main checkout has.
+ruff=""
+for root in "$top" "$(cd "$(git rev-parse --git-common-dir)/.." && pwd)"; do
+  for candidate in "$root/.venv/bin/ruff" "$root/.venv/Scripts/ruff.exe"; do
+    [ -z "$ruff" ] && [ -x "$candidate" ] && ruff="$candidate"
+  done
+done
+if [ -z "$ruff" ]; then
+  printf 'lint-guard: no ruff in %s/.venv (uv sync puts it there), so nothing was linted\n' "$top" >&2
+  exit 0
+fi
+
+report=""
+while IFS= read -r file; do
+  findings="$(git show ":$file" \
+    | "$ruff" check -q --force-exclude --output-format=concise --stdin-filename "$file" - 2>&1)"
+  [ -z "$findings" ] || report="${report}
+$(printf '%s\n' "$findings" | sed 's/^/  /')"
+  # 1 is "would be formatted"; what cannot be parsed is 2, and a finding above.
+  git show ":$file" \
+    | "$ruff" format -q --check --force-exclude --stdin-filename "$file" - >/dev/null 2>&1
+  [ $? -ne 1 ] || report="${report}
+  $file is not formatted"
+done <<< "$staged"
+[ -n "$report" ] || exit 0
+
+printf 'lint-guard: refusing this commit, which CI would fail\n%s\n\n' "$report" >&2
+printf 'That is what is staged. Mend it with these, then git add it again:\n' >&2
+printf '  %s check --fix <file>\n  %s format <file>\n' "${ruff#"$top"/}" "${ruff#"$top"/}" >&2
+printf 'To commit anyway: git commit --no-verify\n' >&2
+exit 1

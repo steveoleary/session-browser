@@ -28,6 +28,7 @@ SCRIPTS = (
     "scripts/hooks/leak-names.sh",
     "scripts/hooks/leak-guard",
     "scripts/hooks/leak-guard-msg",
+    "scripts/hooks/lint-guard",
 )
 FAKE_UV = f"""#!/bin/sh
 case "$1 $2" in

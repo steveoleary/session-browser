@@ -36,11 +36,13 @@ For one file or one test, leave both off: starting the workers takes longer.
 ## Linting
 
 `ruff check .` — configured in `pyproject.toml`. **The baseline is zero
-findings**; a `PostToolUse` hook lints every Python file as it is edited, so
-new ones surface immediately rather than piling up. `ruff check --fix` handles
-the safe ones.
+findings**, and two hooks hold it. A `PostToolUse` hook lints a Python file as
+Claude Code's own editing tools change it. What goes past that, a file changed
+from a shell or by another agent, the `pre-commit` hook refuses
+(`scripts/hooks/lint-guard`): before it, CI on `main` stayed red for five weeks
+over one line. `ruff check --fix` handles the safe ones.
 
-`ruff format .` — the repo is format-clean and the edit hook checks it. Width is
+`ruff format .` — the repo is format-clean and both hooks check it. Width is
 88, ruff's default; 79 was measured first and produced *more* churn, because
 more lines breached it and got exploded one-argument-per-line.
 
@@ -479,7 +481,7 @@ refused, with the error, and the command stays on the commit before it.
 - `git reset` and `git branch -f` run no hook, so after moving `main` with one,
   run `scripts/install-cli.sh`.
 
-## Git hooks: the leak guard, and the installed command
+## Git hooks: the leak guard, the lint guard, and the installed command
 
 Install once per clone — git does not clone hooks:
 
@@ -491,12 +493,14 @@ scripts/install-hooks.sh --check  # status, changes nothing
 | hook | script | what it does |
 | --- | --- | --- |
 | `pre-commit` | `scripts/hooks/leak-guard` | reads staged file contents and staged paths |
+| `pre-commit` | `scripts/hooks/lint-guard` | runs ruff over the staged Python, as CI will |
 | `commit-msg` | `scripts/hooks/leak-guard-msg` | reads the prepared commit message |
 | `post-commit`, `post-merge`, `post-rewrite` | `scripts/install-cli.sh --update` | moves the installed command to `main`'s last commit, if this clone installed one |
 
-The guard is two hooks because at `pre-commit` time git has not written a message
-yet and no amount of code there could ever see one. Each refuses a commit carrying text this clone has been told not to publish,
-reporting `file:line` or the line within the message. The message guard reads
+The leak guard is two hooks because at `pre-commit` time git has not written a
+message yet and no amount of code there could ever see one. Each refuses a commit
+carrying text this clone has been told not to publish, reporting `file:line` or
+the line within the message. The message guard reads
 everything above the scissors line **including `#` comment lines**, since git
 strips those only under some cleanup modes and `git commit -m`/`-F` record them
 verbatim — so a pattern in a comment is a refusal, not a free pass.
