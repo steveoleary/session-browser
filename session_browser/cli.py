@@ -15,6 +15,7 @@ import re
 import shlex
 import sys
 import tempfile
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -31,6 +32,7 @@ from .discovery import (
 )
 from .live import fill_live
 from .resume import _filename_part
+from .shell_commands import ShellCommand, call_scripts, split_script
 from .transcript import (
     FILTER_ROLES,
     Transcript,
@@ -479,6 +481,7 @@ _CALL_KEYS = (
     "entry_index",
     "timestamp",
     "tool",
+    "command",
     "input",
     "input_chars",
     "result_index",
@@ -506,6 +509,23 @@ same tool. Sessions come newest first, as list orders them (--sort oldest
 reverses it); a session's calls are in order.
 "counts" appears only with --count-by: the word that follows PATTERN in each
 call's input, with how many calls used it, most first -- a subcommand table.
+--command NAME asks what was run, not what was written. Every shell script a
+call ran (for Codex, each one an exec call's JavaScript runs) is split into its
+commands, and there is one record per command whose binary is NAME: two in one
+call are two records with one "entry_index". Arguments, quoted text and heredoc
+bodies never match. Commands inside $(...), loops and bash -c "..." do, and so
+does one behind sudo, env, timeout, xargs, time, nice or nohup, which may be
+NAME themselves. A command that a loop repeats is one record. Not seen: a
+command that code assembled, and one handed to another program to run (ssh,
+find -exec).
+"command" is that command's own source text, clipped as the rest are. It is
+present only with --command, in the envelope as the NAME asked for; text output
+shows it in the input column. --count-by then counts commands by the word after
+NAME, looking past git's global options: git -C dir log counts as log.
+"result", "is_error" and "exit_code" are the whole call's, so commands that
+share a script share them. Codex's exec is the exception: it records a script
+that failed by itself, so that script's commands carry its own output and exit
+code, and the others in the batch are not marked failed by it.
 {subagents}
 """.format(
     subagents=_SUBAGENT_CONTRACT,
@@ -522,6 +542,7 @@ call's input, with how many calls used it, most first -- a subcommand table.
             "envelope",
             (
                 "pattern",
+                "command",
                 "tool",
                 "errors",
                 "filters",
@@ -803,8 +824,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_calls.add_argument(
         "pattern",
+        nargs="?",
         help="literal text to find in a call's input, case-insensitive (a "
-        "command name like cue, or a fuller 'cue list')",
+        "file name, a flag, a phrase). Optional with --command, where it keeps "
+        "only the commands whose own text contains it",
+    )
+    p_calls.add_argument(
+        "--command",
+        dest="invocation",  # "command" already holds "calls"
+        action=_Once,
+        metavar="NAME",
+        help="only shell commands that ran NAME, one record per command. The "
+        "binary's basename must equal NAME, case included: frob finds "
+        "~/bin/frob, not frobnicate and not a mention of frob. NAME may "
+        "carry the words that must follow it: 'frob list'",
     )
     _add_filter_args(p_calls)
     p_calls.add_argument(
@@ -821,8 +854,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_calls.add_argument(
         "--count-by",
         action="store_true",
-        help="count calls by the word after PATTERN in their input instead "
-        "of listing them -- for cue, the subcommand table",
+        help="count calls by the word after PATTERN in their input, or "
+        "commands by the word after --command's NAME, instead of listing them "
+        "-- for cue, the subcommand table",
     )
     p_calls.add_argument(
         "--clip",
@@ -2840,9 +2874,12 @@ def cmd_search(args) -> int:
 
 
 def cmd_calls(args) -> int:
-    pattern = args.pattern.strip()
-    if not pattern:
+    pattern = args.pattern.strip() if args.pattern is not None else None
+    if pattern == "":
         raise CliError("empty calls pattern", code="invalid_query")
+    invocation = _parse_invocation(args.invocation)
+    if pattern is None and invocation is None:
+        raise CliError("calls needs a PATTERN or --command NAME", code="invalid_query")
     if args.clip < 0:
         raise CliError("--clip must be >= 0 (0 disables)", code="invalid_filter")
     warnings: list[str] = []
@@ -2856,11 +2893,14 @@ def cmd_calls(args) -> int:
         candidates.sort(key=lambda s: _session_time(s) or _floor)
     # Search does the finding: its prefilter rules out every session whose raw
     # bytes lack the pattern, and keep_entries leaves each parsed transcript in
-    # hand, so pairing a call with its output reads nothing a second time.
-    results = search_sessions(candidates, [pattern], keep_entries=True)
+    # hand, so pairing a call with its output reads nothing a second time. A
+    # command's name is in the input of every call that ran it, so --command
+    # searches for that, and PATTERN narrows what it finds.
+    phrase = pattern if invocation is None else invocation[0]
+    results = search_sessions(candidates, [phrase], keep_entries=True)
     if bounds.after_entry is not None:
         # Not trimmed: a call finds its output by position in the whole.
-        _keep_after_entry(results, bounds.after_entry, [pattern])
+        _keep_after_entry(results, bounds.after_entry, [phrase])
     tool = args.tool.casefold() if args.tool else None
     calls: list[dict] = []
     words: dict[str, int] = {}
@@ -2870,17 +2910,20 @@ def cmd_calls(args) -> int:
         hits = {
             m.entry_index: m
             for m in r.matches
-            if m.entry.metadata and m.entry.metadata.get("kind") == "call"
+            if m.entry.metadata
+            and m.entry.metadata.get("kind") == "call"
+            and (tool is None or _tool_name(m.entry).casefold() == tool)
         }
         if not hits:
             continue
         answers = _pair_tool_outputs(r.entries)
-        for index, m in hits.items():
-            meta = m.entry.metadata
-            name = str(meta.get("tool") or "")
-            if tool is not None and name.casefold() != tool:
-                continue
-            answer = answers.get(index)
+        found: Iterable[tuple[int, int | None, ShellCommand | None]]
+        if invocation is None:
+            found = ((index, answers.get(index), None) for index in hits)
+        else:
+            found = _commands_run(r.entries, hits, answers, invocation, pattern)
+        for index, answer, command in found:
+            entry = r.entries[index]
             out = r.entries[answer] if answer is not None else None
             out_meta = (out.metadata or {}) if out is not None else {}
             # Every provider marks only failure; an output without the flag
@@ -2889,17 +2932,26 @@ def cmd_calls(args) -> int:
             if args.errors and not is_error:
                 continue
             if args.count_by:
-                word = _word_after(m.entry.text, m.offsets[0] + len(pattern))
+                if command is None:
+                    start = hits[index].offsets[0] + len(pattern)
+                    word = _word_after(entry.text, start)
+                else:
+                    following = command.after(invocation) or ("",)
+                    word = _clip_to(following[0], args.clip) or "(none)"
                 words[word] = words.get(word, 0) + 1
                 continue
+            ran = {}
+            if command is not None:
+                ran["command"] = _clip_to(command.text, args.clip)
             calls.append(
                 {
                     "id": canonical_id(r.session),
                     "entry_index": index,
-                    "timestamp": m.entry.timestamp,
-                    "tool": name,
-                    "input": _clip_to(m.entry.text, args.clip),
-                    "input_chars": len(m.entry.text),
+                    "timestamp": entry.timestamp,
+                    "tool": _tool_name(entry),
+                    **ran,
+                    "input": _clip_to(entry.text, args.clip),
+                    "input_chars": len(entry.text),
                     "result_index": answer,
                     "result": _clip_to(out.text, args.clip) if out else None,
                     "result_chars": len(out.text) if out else None,
@@ -2916,15 +2968,16 @@ def cmd_calls(args) -> int:
         if args.count_by:
             counts = counts[: args.limit]
         elif len(calls) > args.limit:
+            what = "calls" if invocation is None else "commands"
             warnings.append(
-                f"--limit {args.limit} kept {args.limit} of {len(calls)} calls; "
+                f"--limit {args.limit} kept {args.limit} of {len(calls)} {what}; "
                 "omit it for every one"
             )
             calls = calls[: args.limit]
     if args.format == "text":
         if args.count_by:
             for c in counts:
-                print(f"{c['count']}\t{c['word']}")
+                print(f"{c['count']}\t{' '.join(c['word'].split())}")
         else:
             for c in calls:
                 print(
@@ -2934,7 +2987,7 @@ def cmd_calls(args) -> int:
                             c["id"],
                             str(c["entry_index"]),
                             c["tool"],
-                            " ".join(c["input"].split()),
+                            " ".join(c.get("command", c["input"]).split()),
                         )
                     )
                 )
@@ -2950,6 +3003,7 @@ def cmd_calls(args) -> int:
         return 0
     payload: dict = {
         "pattern": pattern,
+        **({"command": args.invocation} if invocation is not None else {}),
         "tool": args.tool,
         "errors": args.errors,
         "filters": _filters_dict(args),
@@ -2964,6 +3018,127 @@ def cmd_calls(args) -> int:
     else:
         print(json.dumps(payload, indent=2))
     return 0
+
+
+def _parse_invocation(value: str | None) -> list[str] | None:
+    """--command's value as the binary's basename and the words after it."""
+    if value is None:
+        return None
+    try:
+        words = shlex.split(value)
+    except ValueError:  # an unbalanced quote
+        words = value.split()
+    name = words[0].rpartition("/")[2] if words else ""
+    if not name:
+        raise CliError("--command needs the name of a command", code="invalid_query")
+    return [name, *words[1:]]
+
+
+def _tool_name(entry: TranscriptEntry) -> str:
+    return str((entry.metadata or {}).get("tool") or "")
+
+
+def _commands_run(
+    entries: list[TranscriptEntry],
+    calls: Iterable[int],
+    answers: dict[int, int],
+    invocation: list[str],
+    pattern: str | None,
+) -> list[tuple[int, int | None, ShellCommand]]:
+    """Every command in the *calls* that runs *invocation*, and whose own text
+    contains *pattern*: (its call's entry index, its result's, the command)."""
+    wanted = normalize_match_text(pattern or "")
+    scripts: list[tuple[int, str]] = []
+    commands: list[list[ShellCommand]] = []
+    for index in calls:
+        entry = entries[index]
+        # Case is the matcher's to ignore and ours to mind. Checking for the
+        # name first also spares nearly every script the split: a short name
+        # is somewhere in the text of far more calls than run it.
+        if invocation[0] not in entry.text:
+            continue
+        for script in call_scripts(_tool_name(entry), entry.text):
+            if invocation[0] not in script:
+                continue
+            ran = [
+                c
+                for c in split_script(script)
+                if c.after(invocation) is not None
+                and wanted in normalize_match_text(c.text)
+            ]
+            if ran:
+                scripts.append((index, script))
+                commands.append(ran)
+    failures = _codex_failures(entries, scripts)
+    return [
+        (index, failures.get(n, answers.get(index)), command)
+        for n, (index, _) in enumerate(scripts)
+        for command in commands[n]
+    ]
+
+
+def _codex_failures(
+    entries: list[TranscriptEntry], scripts: list[tuple[int, str]]
+) -> dict[int, int]:
+    """{position in *scripts*: the index of the entry that says it failed}.
+
+    *scripts* are (call's entry index, script) in transcript order. A Codex
+    exec call runs a batch of them and its output only ever says "Script
+    completed"; one that failed is recorded as an entry of its own, which
+    names the script and not the call. So it belongs to the latest call before
+    it that ran that very text -- the entry can follow its call's output, when
+    the command outlived the wait for it. Text the call left partly to code
+    cannot be compared whole, so it is tried only against the batch the entry
+    directly follows."""
+    failed: dict[int, int] = {}
+    unanswered: dict[str, list[int]] = {}
+    batch: list[int] = []
+    following = 0
+    if not any(_tool_name(entries[index]) == "exec" for index, _ in scripts):
+        return failed
+    for i, entry in enumerate(entries):
+        meta = entry.metadata
+        if entry.role != "tool" or not meta:
+            continue
+        if meta.get("kind") == "call" and meta.get("tool") == "exec":
+            batch = []
+            while following < len(scripts) and scripts[following][0] <= i:
+                if scripts[following][0] == i:
+                    unanswered.setdefault(scripts[following][1], []).append(following)
+                    batch.append(following)
+                following += 1
+        elif meta.get("kind") == "command":
+            code = meta.get("exit_code")
+            status = "failed" if code is None else f"exit {code}"
+            recorded = entry.text.partition(f" [{status}]")[0]
+            if same := unanswered.get(recorded):
+                failed[same.pop()] = i
+                continue
+            for n in batch:
+                if n not in failed and _could_be(scripts[n][1], recorded):
+                    failed[n] = i
+                    break
+    return failed
+
+
+_UNKNOWN_PART = re.compile(r"\$\{[^{}]*\}")
+
+
+def _could_be(script: str, recorded: str) -> bool:
+    """Whether *recorded* is what *script* became once code had filled in its
+    ``${...}`` parts and, for a stored helper, put its own commands first."""
+    first, *rest = _UNKNOWN_PART.split(script)
+    end = "" if rest else r"\Z"
+    found = re.search(rf"(?:\A|[;&\n]) *{re.escape(first)}{end}", recorded)
+    if found is None:
+        return False
+    at = found.end()
+    for piece in rest[:-1]:
+        at = recorded.find(piece, at)
+        if at < 0:
+            return False
+        at += len(piece)
+    return not rest or recorded.endswith(rest[-1], at)
 
 
 def _pair_tool_outputs(entries) -> dict[int, int]:

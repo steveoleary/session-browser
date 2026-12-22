@@ -4962,7 +4962,11 @@ class TestCalls:
 
     def test_contract_matches_runtime(self, calls_cli, capsys):
         payloads = []
-        for argv in (("calls", "cue"), ("calls", "cue", "--count-by")):
+        for argv in (
+            ("calls", "cue"),
+            ("calls", "cue", "--count-by"),
+            ("calls", "--command", "cue"),
+        ):
             code, out, _ = calls_cli(*argv)
             assert code == 0
             payloads.append(json.loads(out))
