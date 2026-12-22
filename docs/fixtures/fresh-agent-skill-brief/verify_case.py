@@ -37,7 +37,7 @@ from pathlib import Path
 FIXTURE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = FIXTURE_DIR.parents[2]
 FIXTURE_HOME = FIXTURE_DIR / "home"
-TASKS = json.loads((FIXTURE_DIR / "expected.json").read_text())["tasks"]
+TASKS = json.loads((FIXTURE_DIR / "expected.json").read_text(encoding="utf-8"))["tasks"]
 
 
 def sb(*args: str) -> dict:
@@ -52,7 +52,8 @@ def sb(*args: str) -> dict:
         [sys.executable, "-m", "session_browser.app", *args, "--format", "json"],
         cwd=REPO_ROOT,
         env=env,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         check=False,
     )

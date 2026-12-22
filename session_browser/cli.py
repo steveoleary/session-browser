@@ -2406,8 +2406,13 @@ def _write_text_atomic(path: Path, content: str) -> None:
     try:
         fd, tmp_path = tempfile.mkstemp(dir=path.parent, prefix=".__tmp_")
         # Transfer fd ownership to the file object so the with-block manages it.
-        # Half a surrogate pair is written as its escape, as run_cli prints it.
-        file_obj = os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace")
+        # The same bytes on every platform: a tool's output captured on
+        # Windows already ends its lines "\r\n", and translating the "\n"
+        # again would write "\r\r\n". A lone surrogate, which a transcript can
+        # hold and UTF-8 cannot, is written as its escape.
+        file_obj = os.fdopen(
+            fd, "w", encoding="utf-8", errors="backslashreplace", newline="\n"
+        )
         fd = None
         with file_obj as f:
             f.write(content)

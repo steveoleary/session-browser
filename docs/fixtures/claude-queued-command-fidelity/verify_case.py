@@ -12,7 +12,7 @@ from pathlib import Path
 FIXTURE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = FIXTURE_DIR.parents[2]
 FIXTURE_HOME = FIXTURE_DIR / "home"
-EXPECTED = json.loads((FIXTURE_DIR / "expected.json").read_text())
+EXPECTED = json.loads((FIXTURE_DIR / "expected.json").read_text(encoding="utf-8"))
 
 
 def user_entries() -> list[str]:
@@ -34,7 +34,8 @@ def user_entries() -> list[str]:
         ],
         cwd=REPO_ROOT,
         env=env,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         check=False,
     )

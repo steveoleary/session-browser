@@ -289,7 +289,7 @@ def _write_claude(home: Path, *, index: int, project: int, turns: list[tuple]) -
                 )
             )
     path = root / f"bench-claude-{index:05d}.jsonl"
-    path.write_text("\n".join(lines) + "\n")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return path
 
 
@@ -397,7 +397,7 @@ def _write_codex(
     ]
     lines.extend(_codex_lines(era, turns, day))
     path = root / f"rollout-2026-01-{day:02d}T09-00-00-{sid}.jsonl"
-    path.write_text("\n".join(lines) + "\n")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return sid, path, cwd
 
 
@@ -479,7 +479,7 @@ def _write_pi(home: Path, *, index: int, project: int, turns: list[tuple]) -> Pa
             )
         )
     path = root / f"{stamp_day}T09-00-00-000Z_{sid}.jsonl"
-    path.write_text("\n".join(lines) + "\n")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return path
 
 
@@ -685,7 +685,9 @@ def generate(
         ],
         "bytes": _tree_bytes(home),
     }
-    (home / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n")
+    (home / MANIFEST_NAME).write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
     return manifest
 
 

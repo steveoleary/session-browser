@@ -19,9 +19,13 @@ from pathlib import Path
 
 FIXTURE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = FIXTURE_DIR.parents[2]
-TRUTH = json.loads((FIXTURE_DIR / "ground_truth.json").read_text())
-OPENCODE_ROWS = json.loads((FIXTURE_DIR / "opencode_sessions.json").read_text())
-CODEX_INDEX = json.loads((FIXTURE_DIR / "codex_threads.json").read_text())
+TRUTH = json.loads((FIXTURE_DIR / "ground_truth.json").read_text(encoding="utf-8"))
+OPENCODE_ROWS = json.loads(
+    (FIXTURE_DIR / "opencode_sessions.json").read_text(encoding="utf-8")
+)
+CODEX_INDEX = json.loads(
+    (FIXTURE_DIR / "codex_threads.json").read_text(encoding="utf-8")
+)
 
 CLAUDE = TRUTH["claude"]
 OPENCODE = TRUTH["opencode"]
@@ -162,7 +166,8 @@ def cli_json(home: Path, argv: list[str], *, quiet: bool = False):
         ],
         cwd=REPO_ROOT,
         env=env,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         check=False,
     )
@@ -195,7 +200,9 @@ def check_claude_raw_facts() -> None:
     for f in files:
         agent_id = f.stem.removeprefix("agent-")
         edge = by_child[agent_id]
-        meta = json.loads(f.with_name(f.stem + ".meta.json").read_text())
+        meta = json.loads(
+            f.with_name(f.stem + ".meta.json").read_text(encoding="utf-8")
+        )
         assert meta["toolUseId"] == edge["tool_use_id"], (agent_id, meta)
         assert meta["description"] == edge["description"], (agent_id, meta)
         if edge["spawner"] == CLAUDE_PARENT:
@@ -204,7 +211,7 @@ def check_claude_raw_facts() -> None:
             assert meta["spawnDepth"] == 2, meta
             assert meta["parentAgentId"] == edge["spawner"], meta
 
-        first = json.loads(f.read_text().splitlines()[0])
+        first = json.loads(f.read_text(encoding="utf-8").splitlines()[0])
         # sessionId on a subagent's records names the PARENT session. Using it
         # as the child's id files every child under its parent's identity --
         # the same trap Codex's payload.session_id sets.
@@ -237,14 +244,16 @@ def check_claude_interrupted_raw_facts() -> None:
     files = sorted(sub_dir.glob("agent-*.jsonl"))
     assert [f.stem.removeprefix("agent-") for f in files] == [edge["child_agent_id"]]
     (f,) = files
-    meta = json.loads(f.with_name(f.stem + ".meta.json").read_text())
+    meta = json.loads(f.with_name(f.stem + ".meta.json").read_text(encoding="utf-8"))
     assert meta["toolUseId"] == edge["tool_use_id"], meta
     assert meta["description"] == edge["description"], meta
     assert meta["spawnDepth"] == 1 and "parentAgentId" not in meta, meta
 
     parent = [
         json.loads(line)
-        for line in (KILL_PROJECT_DIR / f"{KILL_PARENT}.jsonl").read_text().splitlines()
+        for line in (KILL_PROJECT_DIR / f"{KILL_PARENT}.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
     ]
     calls = [
         b
@@ -272,7 +281,7 @@ def check_claude_interrupted_raw_facts() -> None:
     assert answer["toolDenialKind"] == INTERRUPTED["denial_kind"], answer
     assert "agentId" not in json.dumps(answer), answer
 
-    child = [json.loads(line) for line in f.read_text().splitlines()]
+    child = [json.loads(line) for line in f.read_text(encoding="utf-8").splitlines()]
     first = child[0]
     assert first["sessionId"] == KILL_PARENT and first["isSidechain"] is True, first
     assert first["agentId"] == edge["child_agent_id"], first
@@ -312,7 +321,7 @@ def check_claude_workflow_raw_facts() -> None:
     files = sorted(run_dir.glob("agent-*.jsonl"))
     assert [f.stem.removeprefix("agent-") for f in files] == [edge["child_agent_id"]]
     (f,) = files
-    meta = json.loads(f.with_name(f.stem + ".meta.json").read_text())
+    meta = json.loads(f.with_name(f.stem + ".meta.json").read_text(encoding="utf-8"))
     assert meta["agentType"] == "workflow-subagent", meta
     assert meta["description"] == edge["description"], meta
     assert meta["workflowPhase"] == WORKFLOW["phase"], meta
@@ -320,7 +329,7 @@ def check_claude_workflow_raw_facts() -> None:
 
     journal = [
         json.loads(line)
-        for line in (run_dir / "journal.jsonl").read_text().splitlines()
+        for line in (run_dir / "journal.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     (started,) = [j for j in journal if j["type"] == "started"]
     assert started["agentId"] == edge["child_agent_id"], started
@@ -328,7 +337,9 @@ def check_claude_workflow_raw_facts() -> None:
 
     parent = [
         json.loads(line)
-        for line in (WF_PROJECT_DIR / f"{WF_PARENT}.jsonl").read_text().splitlines()
+        for line in (WF_PROJECT_DIR / f"{WF_PARENT}.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
     ]
     calls = [
         b
@@ -361,7 +372,7 @@ def check_claude_workflow_raw_facts() -> None:
     run_record = json.loads(
         (
             WF_PROJECT_DIR / WF_PARENT / "workflows" / f"{WORKFLOW['run_id']}.json"
-        ).read_text()
+        ).read_text(encoding="utf-8")
     )
     agents = [
         p for p in run_record["workflowProgress"] if p["type"] == "workflow_agent"
@@ -375,7 +386,7 @@ def check_claude_workflow_raw_facts() -> None:
     assert done["promptId"] != WORKFLOW["spawn_prompt_id"], done
     assert WORKFLOW["tool_use_id"] in done["message"]["content"], done
 
-    child = [json.loads(line) for line in f.read_text().splitlines()]
+    child = [json.loads(line) for line in f.read_text(encoding="utf-8").splitlines()]
     first = child[0]
     assert first["sessionId"] == WF_PARENT and first["isSidechain"] is True, first
     assert first["agentId"] == edge["child_agent_id"], first
@@ -412,7 +423,7 @@ def check_opencode_raw_facts() -> None:
 
 def codex_rollout(thread_id: str) -> list[dict]:
     (path,) = CODEX_HOME.glob(f"sessions/*/*/*/rollout-*-{thread_id}.jsonl")
-    return [json.loads(line) for line in path.read_text().splitlines()]
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
 def check_codex_raw_facts() -> None:

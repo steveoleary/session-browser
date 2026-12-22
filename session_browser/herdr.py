@@ -145,7 +145,8 @@ def available() -> bool:
         result = subprocess.run(
             ["herdr", "status", "server", "--json"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_PROBE_TIMEOUT,
             check=False,
         )
@@ -178,7 +179,11 @@ def _run(args: list[str]) -> str:
     does not insist on a body — see ``_api`` for the ones that do return data.
     """
     result = subprocess.run(
-        ["herdr", *args], capture_output=True, text=True, check=False
+        ["herdr", *args],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
     )
     if result.returncode != 0:
         raise HerdrError(f"herdr failed: {_error_detail(result) or ' '.join(args)}")

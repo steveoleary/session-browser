@@ -45,11 +45,12 @@ def load_revision(rev: str, directory: Path):
     source = subprocess.run(
         ["git", "-C", str(ROOT), "show", f"{rev}:session_browser/transcript.py"],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         check=True,
     ).stdout
     path = directory / "transcript_at_revision.py"
-    path.write_text(source)
+    path.write_text(source, encoding="utf-8", newline="\n")
     spec = importlib.util.spec_from_file_location(path.stem, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module

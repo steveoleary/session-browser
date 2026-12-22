@@ -230,7 +230,14 @@ def export_chat_to_file(
     provider = _filename_part(getattr(session, "provider", "session") or "session")
     session_id = _filename_part(getattr(session, "id", "unknown") or "unknown")
     path = base_dir / f"session-export-{provider}-{session_id}.txt"
-    path.write_text(build_chat_export(session, content))
+    path.write_text(
+        build_chat_export(session, content),
+        encoding="utf-8",
+        # A transcript can hold half of a surrogate pair, which no encoding of
+        # a file can: written as its escape rather than failing the export.
+        errors="backslashreplace",
+        newline="\n",
+    )
     return path
 
 

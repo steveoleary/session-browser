@@ -3729,12 +3729,11 @@ def _parse_jsonl(
             #   * bytes that are not strict UTF-8. json.loads decodes with
             #     'surrogatepass', which accepts encoded lone surrogates that
             #     strict UTF-8 rejects; and for genuinely invalid bytes it
-            #     raises UnicodeDecodeError, not JSONDecodeError, which this
-            #     function has always let escape to the caller rather than
-            #     turning into a warning. Re-running json.loads on the
-            #     original bytes reproduces both exactly. It also catches the
-            #     whole-line UTF-16/UTF-32 records, whose BOM (FF FE / FE FF)
-            #     is itself invalid UTF-8.
+            #     raises UnicodeDecodeError, not JSONDecodeError, handled
+            #     below. Re-running json.loads on the original bytes
+            #     reproduces both exactly. It also catches the whole-line
+            #     UTF-16/UTF-32 records, whose BOM (FF FE / FE FF) is itself
+            #     invalid UTF-8.
             # Strict decode never differs from a successful 'surrogatepass'
             # decode: an error handler only changes the result of input that
             # strict rejects outright.
@@ -3767,6 +3766,16 @@ def _parse_jsonl(
             except json.JSONDecodeError:
                 warnings.append(f"line {lineno}: invalid JSON, skipped")
                 continue
+            except UnicodeDecodeError:
+                # Discovery lists a session with such a line in it, so reading
+                # one must not raise. The bytes that are no text become
+                # U+FFFD and the rest of the line is kept.
+                try:
+                    obj = loads(raw.decode("utf-8", "replace"))
+                except json.JSONDecodeError:
+                    warnings.append(f"line {lineno}: invalid JSON, skipped")
+                    continue
+                warnings.append(f"line {lineno}: invalid UTF-8, read around")
             if not isinstance(obj, dict):
                 warnings.append(f"line {lineno}: JSON value is not an object, skipped")
                 continue

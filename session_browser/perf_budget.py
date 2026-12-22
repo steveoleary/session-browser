@@ -606,9 +606,13 @@ def _claude_subagents(session_dir: Path, index: int) -> None:
                 }
             )
         (where / f"agent-{agent_id}.jsonl").write_text(
-            "\n".join(json.dumps(r) for r in records) + "\n"
+            "\n".join(json.dumps(r) for r in records) + "\n",
+            encoding="utf-8",
+            newline="\n",
         )
-        (where / f"agent-{agent_id}.meta.json").write_text(json.dumps(meta))
+        (where / f"agent-{agent_id}.meta.json").write_text(
+            json.dumps(meta), encoding="utf-8", newline="\n"
+        )
 
 
 def _has_rare(index: int) -> bool:
@@ -786,20 +790,24 @@ def build_corpus(root: Path) -> Path:
                     }
                 )
             )
-        (project / f"perf-claude-{i:04d}.jsonl").write_text("\n".join(lines) + "\n")
+        (project / f"perf-claude-{i:04d}.jsonl").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8", newline="\n"
+        )
         if i % CLAUDE_SUBAGENT_EVERY == 0:
             _claude_subagents(project / f"perf-claude-{i:04d}", i)
         elif i % CLAUDE_SUBAGENT_EVERY == CLAUDE_SUBAGENT_EVERY // 2:
             results = project / f"perf-claude-{i:04d}" / "tool-results"
             results.mkdir(parents=True)
-            (results / "toolu_perf.txt").write_text(_filler(i, 0) + "\n")
+            (results / "toolu_perf.txt").write_text(
+                _filler(i, 0) + "\n", encoding="utf-8", newline="\n"
+            )
 
     codex_root = home / ".codex" / "sessions" / "2026" / "01" / "05"
     codex_root.mkdir(parents=True, exist_ok=True)
     for i in range(CODEX_SESSIONS):
         sid = f"perf-codex-{i:04d}"
         (codex_root / f"rollout-2026-01-05T09-00-00-{sid}.jsonl").write_text(
-            "\n".join(_codex_rollout(i, sid)) + "\n"
+            "\n".join(_codex_rollout(i, sid)) + "\n", encoding="utf-8", newline="\n"
         )
 
     codex_db = home / ".codex" / "state_5.sqlite"
@@ -888,7 +896,7 @@ def build_corpus(root: Path) -> Path:
                 )
             )
         (project / f"{day}T09-00-00-000Z_{sid}.jsonl").write_text(
-            "\n".join(lines) + "\n"
+            "\n".join(lines) + "\n", encoding="utf-8", newline="\n"
         )
 
     _grok_corpus(home)
@@ -1016,7 +1024,9 @@ def _grok_corpus(home: Path) -> None:
                     "head_branch": "main",
                     "generated_title": f"session {i}",
                 }
-            )
+            ),
+            encoding="utf-8",
+            newline="\n",
         )
         stamp = 1767603600 + i * 60
 
@@ -1062,7 +1072,9 @@ def _grok_corpus(home: Path) -> None:
             ),
             _grok_update(sid, stamp, "turn_completed", stop_reason="end_turn"),
         ]
-        (folder / "updates.jsonl").write_text("\n".join(lines) + "\n")
+        (folder / "updates.jsonl").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8", newline="\n"
+        )
         (folder / "events.jsonl").write_text(
             "\n".join(
                 json.dumps(e)
@@ -1080,7 +1092,9 @@ def _grok_corpus(home: Path) -> None:
                     },
                 )
             )
-            + "\n"
+            + "\n",
+            encoding="utf-8",
+            newline="\n",
         )
 
 
@@ -1289,7 +1303,9 @@ def _with_extra_codex_rollout(run: Callable[[], None]) -> None:
                 "payload": {"type": "user_message", "message": "extra session"},
             }
         )
-        + "\n"
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
     )
     try:
         run()
@@ -2242,7 +2258,7 @@ def _probe_jsonl(root: Path) -> Path:
             )
             for i in range(200)
         ]
-        path.write_text("\n".join(lines) + "\n")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return path
 
 
@@ -2294,7 +2310,7 @@ def _probe_claude_tools_jsonl(root: Path) -> Path:
                     }
                 )
             )
-        path.write_text("\n".join(lines) + "\n")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return path
 
 
@@ -2376,7 +2392,7 @@ def _probe_codex_jsonl(root: Path) -> Path:
                     }
                 )
             )
-        path.write_text("\n".join(lines) + "\n")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return path
 
 
@@ -2899,7 +2915,8 @@ def _committed_json(path: Path) -> dict | None:
         root = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             cwd=path.parent,
         )
@@ -2909,7 +2926,8 @@ def _committed_json(path: Path) -> dict | None:
         shown = subprocess.run(
             ["git", "show", f"HEAD:{relative.as_posix()}"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             cwd=path.parent,
         )
@@ -2941,7 +2959,7 @@ def committed_baseline() -> tuple[dict[str, dict[str, int]], dict[str, int]] | N
 def load_budgets() -> dict[str, dict[str, int]]:
     if not BUDGETS_PATH.is_file():
         return {}
-    data = json.loads(BUDGETS_PATH.read_text())
+    data = json.loads(BUDGETS_PATH.read_text(encoding="utf-8"))
     return data.get("workloads", {})
 
 
@@ -2949,7 +2967,7 @@ def load_loop_budgets() -> tuple[dict[str, int], str | None]:
     """Recorded opcode counts, and the Python version they were taken on."""
     if not BUDGETS_PATH.is_file():
         return {}, None
-    data = json.loads(BUDGETS_PATH.read_text())
+    data = json.loads(BUDGETS_PATH.read_text(encoding="utf-8"))
     return data.get("loop_opcodes", {}), data.get("loop_python")
 
 
@@ -3112,7 +3130,9 @@ def save_budgets(
             },
             indent=2,
         )
-        + "\n"
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
     )
     return blessed
 

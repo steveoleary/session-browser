@@ -237,7 +237,8 @@ def _find_window(session: str, session_ids: set[str]) -> tuple[str, str] | None:
             "#{window_id} #{" + _SESSION_TAG_OPTION + "}",
         ],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if result.returncode != 0:
@@ -292,7 +293,9 @@ def prepare_session(
         content_path=content_path,
     )
     for cmd in plan.create_commands():
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            cmd, capture_output=True, encoding="utf-8", errors="replace", check=False
+        )
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or "").strip()
             raise TmuxError(f"tmux failed: {detail or ' '.join(cmd)}")

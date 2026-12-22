@@ -91,9 +91,13 @@ def _merge_manifest(report_path: Path, manifest: dict) -> None:
     """
     if not report_path.exists():
         return
-    report = json.loads(report_path.read_text())
+    report = json.loads(report_path.read_text(encoding="utf-8"))
     report["corpus"] = manifest
-    report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    report_path.write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
 
 def run(
@@ -154,14 +158,18 @@ def run(
     finally:
         if remove:
             shutil.rmtree(home, ignore_errors=True)
-    report = json.loads(report_path.read_text())
+    report = json.loads(report_path.read_text(encoding="utf-8"))
     # A kept corpus is a temporary directory with a generated name, so the
     # caller cannot reconstruct where it went. --keep-corpus promises to say.
     report["corpus"]["home"] = str(home)
     report["resolved_the_limit"] = _warn_if_unresolvable(report)
     # Persist it: a report read back months later should carry whether the run
     # could have convicted anything, not just what it happened to conclude.
-    report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    report_path.write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     return report
 
 

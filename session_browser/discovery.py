@@ -305,7 +305,7 @@ def _claude_live_session_ids() -> set[str]:
         return live
     for f in entries:
         try:
-            with open(f) as fh:
+            with open(f, encoding="utf-8", errors="replace") as fh:
                 record = json.load(fh)
             pid, sid = record.get("pid"), record.get("sessionId")
         except (OSError, ValueError, AttributeError):
@@ -337,7 +337,8 @@ def _claude_subagent_link(f: Path, root_session: str) -> tuple[str, str, str]:
     """
     meta: dict = {}
     try:
-        with open(f.with_name(f.name.removesuffix(".jsonl") + ".meta.json")) as fh:
+        sidecar = f.with_name(f.name.removesuffix(".jsonl") + ".meta.json")
+        with open(sidecar, encoding="utf-8", errors="replace") as fh:
             loaded = json.load(fh)
         if isinstance(loaded, dict):
             meta = loaded
@@ -394,7 +395,12 @@ def _claude_session(
     # Records left to read past a bare slash command looking for the first
     # real prompt; None until one is met. See _claude_summary.
     lookahead: int | None = None
-    with open(f) as fh:
+    # UTF-8 named here and at every read in this module: all five agents write
+    # it, and left unnamed Python reads in the locale's encoding instead,
+    # which is cp1252 on Windows, where any "…" or accent cost the session.
+    # Bytes that are not UTF-8 at all become U+FFFD: one damaged line is one
+    # damaged line, not a conversation missing from every listing.
+    with open(f, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             line = line.strip()
             if not line:
@@ -1085,7 +1091,7 @@ def _codex_session_from_file(f: Path) -> Session | None:
     """A Session from one rollout's own lines, or None if it opens with no
     ``session_meta`` record."""
     readable = compressed.readable(f)
-    with open(readable) as fh:
+    with open(readable, encoding="utf-8", errors="replace") as fh:
         first_line = fh.readline().strip()
     if not first_line:
         return None
@@ -1356,7 +1362,7 @@ def _codex_head(path: Path) -> tuple[str, str | None]:
     """
     model: str | None = None
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 line = line.strip()
                 if not line:
@@ -1685,7 +1691,7 @@ def _pi_session(f: Path) -> Session:
     """One Pi transcript as a Session, read off its head and its tail."""
     session_id, cwd, created_at, summary = "", "", "", ""
     model = None
-    with open(f) as fh:
+    with open(f, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             line = line.strip()
             if not line:
@@ -1833,7 +1839,8 @@ def _grok_session(session_dir: Path) -> Session | None:
     updates = session_dir / "updates.jsonl"
     if not updates.is_file():
         return None
-    with open(session_dir / "summary.json") as fh:
+    summary = session_dir / "summary.json"
+    with open(summary, encoding="utf-8", errors="replace") as fh:
         meta = json.load(fh)
     if not isinstance(meta, dict):
         return None
@@ -1911,9 +1918,10 @@ def _grok_folder(group: Path) -> str:
     into a ``.cwd`` file inside it (as herdr-sessions reads it; every name
     here is short)."""
     try:
-        written = (group / ".cwd").read_text().strip()
+        written = (group / ".cwd").read_text(encoding="utf-8", errors="replace")
     except OSError:
         written = ""
+    written = written.strip()
     if written:
         return written
     name = unquote(group.name)
@@ -1999,7 +2007,7 @@ _GROK_PROMPT_LOOKAHEAD = 40
 def _grok_first_prompt(path: Path) -> str:
     """The first prompt a person sent in a Grok session, or ""."""
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             for n, line in enumerate(fh):
                 if n >= _GROK_PROMPT_LOOKAHEAD:
                     break
@@ -2048,7 +2056,7 @@ def _grok_live_session_ids() -> set[str] | None:
     """
     path = Path.home() / ".grok" / "active_sessions.json"
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             rows = json.load(fh)
     except FileNotFoundError:
         return set()

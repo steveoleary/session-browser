@@ -164,9 +164,10 @@ def _linux_processes() -> list[tuple[int, list[str]]]:
         if not entry.name.isdigit():
             continue
         try:
-            with open(f"/proc/{entry.name}/comm") as fh:
-                if fh.read().strip() not in _CANDIDATE_NAMES:
-                    continue
+            with open(f"/proc/{entry.name}/comm", "rb") as fh:
+                name = fh.read().strip().decode(errors="replace")
+            if name not in _CANDIDATE_NAMES:
+                continue
             with open(f"/proc/{entry.name}/cmdline", "rb") as fh:
                 raw = fh.read()
         except OSError:
@@ -187,7 +188,8 @@ def _open_transcripts(pids: Iterable[int]) -> set[str] | None:
         result = subprocess.run(
             ["lsof", "-n", "-P", "-Fn", "-p", wanted],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
@@ -297,7 +299,8 @@ def _process_places(pids: list[int]) -> dict[int, tuple[str, float]]:
         ps = subprocess.run(
             ["ps", "-o", "pid=,etime=", "-p", ",".join(str(p) for p in pids)],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
@@ -346,7 +349,8 @@ def _process_folders(pids: list[int]) -> dict[int, str]:
         result = subprocess.run(
             ["lsof", "-a", "-d", "cwd", "-Fpn", "-p", ",".join(str(p) for p in pids)],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )

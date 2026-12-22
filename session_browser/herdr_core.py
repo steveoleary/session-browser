@@ -158,7 +158,8 @@ def available() -> bool:
         result = subprocess.run(
             ["herdr-app", "status"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_PROBE_TIMEOUT,
             check=False,
         )
@@ -191,7 +192,8 @@ def _json(command: list[str]) -> object:
         result = subprocess.run(
             command,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_PROBE_TIMEOUT,
             check=False,
         )

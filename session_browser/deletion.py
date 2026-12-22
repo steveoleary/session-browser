@@ -197,7 +197,7 @@ def _claude_session_running(claude_home: Path, session_id: str) -> bool:
     """
     for marker in (claude_home / "sessions").glob("*.json"):
         try:
-            info = json.loads(marker.read_text())
+            info = json.loads(marker.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if not isinstance(info, dict) or info.get("sessionId") != session_id:
@@ -251,7 +251,8 @@ def _run_provider_delete(plan: DeletePlan) -> str:
             plan.command,
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -451,7 +452,8 @@ def _pi_running_in(cwd: str) -> bool:
         ps = subprocess.run(
             ["ps", "-axo", "pid=,args="],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
@@ -474,7 +476,8 @@ def _pi_running_in(cwd: str) -> bool:
         lsof = subprocess.run(
             ["lsof", "-a", "-d", "cwd", "-Fn", "-p", ",".join(pids)],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )

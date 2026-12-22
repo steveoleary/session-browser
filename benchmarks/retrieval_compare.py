@@ -138,7 +138,8 @@ def _run_search(
         command,
         cwd=repo,
         env=env,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         check=False,
     )
@@ -492,7 +493,11 @@ def run_comparison(
     if report_path is not None:
         report_path = Path(report_path)
         report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        report_path.write_text(
+            json.dumps(report, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
 
     for query in volatile_queries:
         # Loud, never silent: a moving corpus means this query proved nothing,
@@ -536,7 +541,7 @@ def _query_file(path: Path) -> list[str]:
     try:
         return [
             line.strip()
-            for line in path.read_text().splitlines()
+            for line in path.read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.lstrip().startswith("#")
         ]
     except OSError as exc:

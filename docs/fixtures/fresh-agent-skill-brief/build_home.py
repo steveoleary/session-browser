@@ -79,7 +79,9 @@ def _tool_line(text: str, ts: str, cwd: str) -> str:
 def write(cwd: str, name: str, day: int, lines: list[str]) -> None:
     directory = _claude_dir(cwd)
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / f"{name}.jsonl").write_text("\n".join(lines) + "\n")
+    (directory / f"{name}.jsonl").write_text(
+        "\n".join(lines) + "\n", encoding="utf-8", newline="\n"
+    )
 
 
 def build() -> None:
@@ -112,7 +114,9 @@ def build() -> None:
     # it because it never opens a transcript; `list` opens it, reports it in
     # counts.unreadable, and still returns it in .sessions.
     _claude_dir(PUBLIC).mkdir(parents=True, exist_ok=True)
-    (_claude_dir(PUBLIC) / "fixture-coffee-0003.jsonl").write_text("")
+    (_claude_dir(PUBLIC) / "fixture-coffee-0003.jsonl").write_text(
+        "", encoding="utf-8", newline="\n"
+    )
 
     # --- coffee_run_private: the substring shadow ----------------------------
     write(

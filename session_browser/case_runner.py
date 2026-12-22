@@ -48,7 +48,8 @@ class CaseRunResult:
 def _repository_root() -> Path:
     result = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         check=False,
     )
@@ -63,7 +64,7 @@ def _committed_fixtures_root() -> Path:
 
 def _read_committed_case(manifest_path: Path) -> CommittedCase:
     try:
-        manifest = json.loads(manifest_path.read_text())
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise CaseError(f"malformed committed case manifest: {manifest_path}") from exc
     if not isinstance(manifest, dict):

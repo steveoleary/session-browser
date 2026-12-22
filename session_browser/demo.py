@@ -615,7 +615,9 @@ def _write_claude(home: Path, spec: _Spec, now: datetime) -> None:
                     }
                 )
             )
-    (project / f"{spec.id}.jsonl").write_text("\n".join(lines) + "\n")
+    (project / f"{spec.id}.jsonl").write_text(
+        "\n".join(lines) + "\n", encoding="utf-8", newline="\n"
+    )
 
 
 def _pi_project_dir(cwd: str) -> str:
@@ -685,7 +687,9 @@ def _write_pi(home: Path, spec: _Spec, now: datetime) -> None:
             }
         lines.append(json.dumps({**envelope, "message": message}))
     stamp = started.replace(":", "-").replace("+00-00", "Z")
-    (project / f"{stamp}_{spec.id}.jsonl").write_text("\n".join(lines) + "\n")
+    (project / f"{stamp}_{spec.id}.jsonl").write_text(
+        "\n".join(lines) + "\n", encoding="utf-8", newline="\n"
+    )
 
 
 def _write_codex(home: Path, spec: _Spec, now: datetime) -> None:
@@ -766,7 +770,9 @@ def _write_codex(home: Path, spec: _Spec, now: datetime) -> None:
             }
         )
     )
-    (sessions / filename).write_text("\n".join(lines) + "\n")
+    (sessions / filename).write_text(
+        "\n".join(lines) + "\n", encoding="utf-8", newline="\n"
+    )
 
 
 _OPENCODE_SCHEMA = [
