@@ -447,9 +447,9 @@ def _pi_running_in(cwd: str) -> bool:
     be that session, and so might one that does not say where it is.
     """
     running = [p.pid for p in live.agent_processes() or () if p.agent == "pi"]
-    places = live._process_places(running)
     want = live._realpath(cwd)
-    return any(pid not in places or places[pid][0] == want for pid in running)
+    places = live._process_places(running).values()
+    return any(place is None or place[0] == want for place in places)
 
 
 # ---------------------------------------------------------------------------

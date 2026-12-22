@@ -49,7 +49,13 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from .discovery import Session, _claude_live_session_ids, _grok_live_session_ids
+from .discovery import (
+    Session,
+    _claude_live_session_ids,
+    _grok_live_session_ids,
+    pid_running,
+)
+from .paths import plain
 
 log = logging.getLogger(__name__)
 
@@ -292,25 +298,17 @@ def _linux_processes() -> list[tuple[int, list[str]]]:
     return out
 
 
-# By its full path, since what starts a program may leave /usr/sbin out of PATH.
-_LSOF = "/usr/sbin/lsof"
 _TRANSCRIPTS = (".jsonl", ".jsonl.zst")
 
 
-def _open_transcripts(pids: list[int], among: Iterable[str]) -> set[str] | None:
-    """Real paths of the transcripts *pids* hold open, or None if that cannot
-    be read. *among* is the transcripts it matters for, which only Windows
-    needs to be told."""
-    if not pids:
-        return set()
-    if sys.platform == "win32":
-        return _windows_open_transcripts(pids, among)
-    if sys.platform.startswith("linux"):
-        return _linux_open_transcripts(pids)
-    wanted = ",".join(str(p) for p in pids)
+def _lsof(*asked: str) -> str | None:
+    """What macOS's lsof prints, or None when it does not run."""
     try:
         result = subprocess.run(
-            [_LSOF, "-n", "-P", "-Fn", "-p", wanted],
+            # By its full path: whoever started this may leave /usr/sbin out of
+            # PATH. In the C locale it writes a letter such as é as \xc3\xa9.
+            ["/usr/sbin/lsof", *asked],
+            env=os.environ | {"LC_ALL": "en_US.UTF-8"},
             capture_output=True,
             encoding="utf-8",
             errors="replace",
@@ -320,36 +318,52 @@ def _open_transcripts(pids: list[int], among: Iterable[str]) -> set[str] | None:
     except (OSError, subprocess.SubprocessError) as exc:
         log.debug("lsof failed: %s", exc)
         return None
-    # lsof exits 1 when one of the pids has gone since the scan, and still
-    # lists the others, so the output is what decides.
-    if result.returncode not in (0, 1):
+    # It exits 1 when one of the pids has gone since the scan, and still lists
+    # the others, so the output is what decides.
+    return result.stdout if result.returncode in (0, 1) else None
+
+
+def _open_transcripts(pids: list[int], among: Iterable[str]) -> set[str] | None:
+    """The names of the transcripts *pids* hold open, or None if that cannot
+    be read. *among* is the transcripts it matters for, which only Windows
+    needs to be told.
+
+    A name is enough, for it holds the session's id. And it is the same
+    wherever the process sees the file: below a link, or where a container has
+    its own path to it.
+    """
+    if not pids:
+        return set()
+    if sys.platform == "win32":
+        found = _windows_open_files(pids, among)
+    elif sys.platform.startswith("linux"):
+        found = _linux_open_files(pids)
+    else:
+        listed = _lsof("-n", "-P", "-Fn", "-p", ",".join(map(str, pids)))
+        found = None if listed is None else listed.splitlines()
+    if found is None:
         return None
-    return {
-        os.path.realpath(line[1:])
-        for line in result.stdout.splitlines()
-        if line.startswith("n") and line.endswith(_TRANSCRIPTS)
-    }
+    return {os.path.basename(path) for path in found if path.endswith(_TRANSCRIPTS)}
 
 
-def _linux_open_transcripts(pids: list[int]) -> set[str] | None:
+def _linux_open_files(pids: list[int]) -> list[str] | None:
     # From /proc, which is where lsof reads it, and not every Linux has that.
-    found = set()
+    found = []
     for pid in pids:
         folder = f"/proc/{pid}/fd"
         try:
-            opened = os.listdir(folder)
+            for number in os.listdir(folder):
+                with contextlib.suppress(FileNotFoundError):  # closed since
+                    found.append(os.readlink(f"{folder}/{number}"))
         except (FileNotFoundError, ProcessLookupError):
             continue  # it has ended since the scan
         except OSError as exc:
             log.debug("could not read what process %s has open: %s", pid, exc)
             return None
-        for number in opened:
-            with contextlib.suppress(OSError):  # closed since
-                found.add(os.readlink(f"{folder}/{number}"))
-    return {path for path in found if path.endswith(_TRANSCRIPTS)}
+    return found
 
 
-def _windows_open_transcripts(pids: list[int], among: Iterable[str]) -> set[str] | None:
+def _windows_open_files(pids: list[int], among: Iterable[str]) -> list[str] | None:
     from . import windows
 
     def written(path: str) -> float:
@@ -361,7 +375,7 @@ def _windows_open_transcripts(pids: list[int], among: Iterable[str]) -> set[str]
     # The one a process has open was nearly always written last.
     paths = sorted(filter(None, among), key=written, reverse=True)
     try:
-        return {_realpath(path) for path in windows.open_files(paths, pids)}
+        return list(windows.open_files(paths, pids))
     except Exception as exc:
         log.debug("could not read which transcripts are open: %s", exc)
         return None
@@ -382,15 +396,15 @@ def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> dict[str
     sessions = list(sessions)
     if refresh:
         for provider, read in _REGISTRIES.items():
-            held = [
+            listed = [
                 s for s in sessions if s.provider == provider and not s.subagent_kind
             ]
-            if not held:
+            if not listed:
                 continue
             ids = read()
             if ids is None:
                 continue  # a registry that cannot be read leaves the answer
-            for s in held:
+            for s in listed:
                 s.live = s.id in ids
     others = [s for s in sessions if s.provider in _AGENTS]
     if not others:
@@ -403,20 +417,21 @@ def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> dict[str
     for proc in procs:
         by_agent.setdefault(proc.agent, []).append(proc)
     holding = [p.pid for p in procs if p.agent in _HOLDS_TRANSCRIPT_OPEN]
-    open_paths: set[str] | None = set()
-    if holding:
-        open_paths = _open_transcripts(
-            holding,
-            (s.content_path for s in others if s.provider in _HOLDS_TRANSCRIPT_OPEN),
-        )
-        if open_paths is None:
-            unknown |= dict.fromkeys(_HOLDS_TRANSCRIPT_OPEN, "which files it has open")
+    open_names = _open_transcripts(
+        holding,
+        (s.content_path for s in others if s.provider in _HOLDS_TRANSCRIPT_OPEN),
+    )
+    if open_names is None:
+        unknown |= dict.fromkeys(_HOLDS_TRANSCRIPT_OPEN, "which files it has open")
+        open_names = set()
     unnamed = [
         p for p in procs if p.agent in _PLACED_BY_FOLDER and not _names_one(p, others)
     ]
-    places = _process_places([p.pid for p in unnamed]) if unnamed else {}
+    places = _process_places([p.pid for p in unnamed])
     unknown |= {
-        p.agent: "which folder it is in" for p in unnamed if p.pid not in places
+        p.agent: "which folder it is in"
+        for p in unnamed
+        if p.pid in places and places[p.pid] is None
     }
     for s in others:
         running = by_agent.get(s.provider)
@@ -426,9 +441,8 @@ def fill_live(sessions: Iterable[Session], *, refresh: bool = False) -> dict[str
         # By id, or by the transcript's path, which Pi's --session also takes.
         named = any(_names(proc, s) for proc in running)
         held = (
-            open_paths is not None
-            and s.provider in _HOLDS_TRANSCRIPT_OPEN
-            and _realpath(s.content_path) in open_paths
+            s.provider in _HOLDS_TRANSCRIPT_OPEN
+            and os.path.basename(s.content_path) in open_names
         )
         placed = any(
             _placed(s, places.get(proc.pid))
@@ -473,36 +487,21 @@ def _epoch(stamp: str) -> float | None:
         return None
 
 
-def _process_places(pids: list[int]) -> dict[int, tuple[str, float]]:
-    """{pid: (real path of its working directory, start time)} for *pids*,
-    leaving out any that cannot be read. Two subprocesses, run only when an
-    agent placed by its folder is running at all; none on Windows."""
+def _process_places(pids: list[int]) -> dict[int, tuple[str, float] | None]:
+    """{pid: (real path of its working directory, start time)} for *pids*: None
+    for one that will not say, and nothing for one that has ended since."""
     if not pids:
         return {}
-    if sys.platform == "win32":
-        return _windows_places(pids)
-    started: dict[int, float] = {}
+    read = {"win32": _windows_places, "darwin": _darwin_places}
     try:
-        ps = subprocess.run(
-            ["ps", "-o", "pid=,etime=", "-p", ",".join(str(p) for p in pids)],
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        log.debug("ps failed: %s", exc)
-        return {}
-    now = time.time()
-    for line in ps.stdout.splitlines():
-        pid, _, etime = line.strip().partition(" ")
-        elapsed = _elapsed_seconds(etime.strip())
-        if pid.isdigit() and elapsed is not None:
-            started[int(pid)] = now - elapsed
-    folders = _process_folders(list(started))
+        places = read.get(sys.platform, _linux_places)(pids)
+    except Exception as exc:
+        log.debug("could not read where processes %s run: %s", pids, exc)
+        places = {}
     return {
-        pid: (folders[pid], begun) for pid, begun in started.items() if pid in folders
+        pid: (_realpath(places[pid][0]), places[pid][1]) if pid in places else None
+        for pid in pids
+        if pid in places or pid_running(pid)
     }
 
 
@@ -517,7 +516,58 @@ def _windows_places(pids: list[int]) -> dict[int, tuple[str, float]]:
             log.debug("could not read where process %s runs: %s", pid, exc)
             continue
         if place is not None:
-            places[pid] = (_realpath(place[0]), place[1])
+            places[pid] = place
+    return places
+
+
+def _linux_places(pids: list[int]) -> dict[int, tuple[str, float]]:
+    # All of it from /proc: a small Linux may have no ps, or one that cannot be
+    # asked about a single process.
+    booted = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+    places = {}
+    for pid in pids:
+        try:
+            folder = os.readlink(f"/proc/{pid}/cwd")
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
+                stat = fh.read()
+        except OSError as exc:
+            log.debug("could not read where process %s runs: %s", pid, exc)
+            continue
+        # So it writes a folder that has been removed, as a worktree can be with
+        # the agent still in it.
+        if not os.path.isdir(folder):
+            folder = folder.removesuffix(" (deleted)")
+        # The 22nd field, in ticks since the machine started. The second is the
+        # program's name in brackets, which may hold a space or a bracket itself.
+        began = int(stat.rpartition(")")[2].split()[19]) / os.sysconf("SC_CLK_TCK")
+        places[pid] = folder, booted + began
+    return places
+
+
+def _darwin_places(pids: list[int]) -> dict[int, tuple[str, float]]:
+    # Two subprocesses, run only when an agent placed by its folder is running.
+    wanted = ",".join(map(str, pids))
+    ps = subprocess.run(
+        ["ps", "-o", "pid=,etime=", "-p", wanted],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=5,
+        check=False,
+    )
+    now = time.time()
+    folders, pid = {}, ""
+    for line in (_lsof("-a", "-d", "cwd", "-Fpn", "-p", wanted) or "").splitlines():
+        if line.startswith("p"):
+            pid = line[1:]
+        elif line.startswith("n"):
+            folders[pid] = line[1:]
+    places = {}
+    for line in ps.stdout.splitlines():
+        pid, _, etime = line.strip().partition(" ")
+        elapsed = _elapsed_seconds(etime.strip())
+        if pid in folders and elapsed is not None:
+            places[int(pid)] = folders[pid], now - elapsed
     return places
 
 
@@ -535,48 +585,15 @@ def _elapsed_seconds(etime: str) -> int | None:
     return seconds + int(days or 0) * 86400
 
 
-def _process_folders(pids: list[int]) -> dict[int, str]:
-    """{pid: real path of its working directory}: /proc on Linux, lsof else."""
-    if not pids:
-        return {}
-    if sys.platform.startswith("linux"):
-        found = {}
-        for pid in pids:
-            try:
-                found[pid] = os.path.realpath(os.readlink(f"/proc/{pid}/cwd"))
-            except OSError:
-                continue
-        return found
-    try:
-        result = subprocess.run(
-            [_LSOF, "-a", "-d", "cwd", "-Fpn", "-p", ",".join(str(p) for p in pids)],
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        log.debug("lsof failed: %s", exc)
-        return {}
-    found, pid = {}, None
-    for line in result.stdout.splitlines():
-        if line.startswith("p") and line[1:].isdigit():
-            pid = int(line[1:])
-        elif line.startswith("n") and pid is not None:
-            found[pid] = os.path.realpath(line[1:])
-    return found
-
-
 def _realpath(path: str) -> str:
-    # normcase is what makes two spellings of one Windows path compare equal,
-    # and leaves a path as it is everywhere else.
+    # The last line is what makes two spellings of one Windows path compare
+    # equal, and leaves a path as it is everywhere else.
     if not path:
         return ""
     # Windows raises, of a share whose server does not answer.
     with contextlib.suppress(OSError):
         path = os.path.realpath(path)
-    return os.path.normcase(path)
+    return os.path.normcase(plain(path))
 
 
 def is_live(session: Session) -> bool:

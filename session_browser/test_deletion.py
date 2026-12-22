@@ -551,9 +551,9 @@ def test_a_pi_in_the_folder_or_nobody_knows_where_may_have_the_session(
     # By the place itself, however its path is written.
     assert deletion._pi_running_in(str(tmp_path / "a" / ".."))
     assert not deletion._pi_running_in(str(tmp_path) + "-other")
-    del places[8]
+    places[8] = None  # it is running, and does not say where
     assert deletion._pi_running_in(str(tmp_path) + "-other")
-    del running[0]
+    del places[8]  # it has ended
     assert not deletion._pi_running_in(str(tmp_path))
 
 

@@ -52,6 +52,7 @@ from session_browser import (
 )
 from session_browser.discovery import Session
 from session_browser.live import fill_live
+from session_browser.paths import verbatim
 from session_browser.touches import PathFilter
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1040,23 +1041,26 @@ def test_live_marks_nothing_when_windows_cannot_be_asked(monkeypatch):
 
 
 @windows_only
-def test_a_real_process_says_what_it_runs_and_where(tmp_path):
+@pytest.mark.parametrize("spelled", [str, verbatim])
+def test_a_real_process_says_what_it_runs_and_where(tmp_path, spelled):
     words = ["wombat burrow", 'a "quoted" one', "back\\slash\\", "…", ""]
     before = time.time()
     child = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(60)", *words], cwd=tmp_path
+        [sys.executable, "-c", "import time; time.sleep(60)", *words],
+        cwd=spelled(str(tmp_path)),
     )
     try:
         name = windows.program_name(sys.executable)
         table = dict(windows.processes({name}))
         assert table[child.pid][-len(words) :] == words
-        folder, started = windows.process_place(child.pid)
-        assert os.path.samefile(folder, tmp_path)
+        folder, started = live._process_places([child.pid])[child.pid]
+        assert folder == live._realpath(str(tmp_path))
         assert before - 5 < started < time.time() + 5
     finally:
         child.kill()
         child.wait()
     assert child.pid not in dict(windows.processes({name}))
+    assert live._process_places([child.pid]) == {}
 
 
 @windows_only

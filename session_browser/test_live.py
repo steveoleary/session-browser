@@ -31,16 +31,16 @@ def _procs(*procs: tuple[str, tuple[str, ...]]):
     return [AgentProcess(100 + i, agent, argv) for i, (agent, argv) in enumerate(procs)]
 
 
-def _running(*procs, open_paths=frozenset()):
-    """Patch the probe: these agent processes, holding these files open."""
+def _running(*procs, holding=frozenset()):
+    """Patch the probe: these agent processes, holding the files of these names."""
     return (
         patch.object(live, "agent_processes", return_value=_procs(*procs)),
-        patch.object(live, "_open_transcripts", return_value=set(open_paths)),
+        patch.object(live, "_open_transcripts", return_value=set(holding)),
     )
 
 
-def _fill(sessions, *procs, open_paths=frozenset()):
-    a, b = _running(*procs, open_paths=open_paths)
+def _fill(sessions, *procs, holding=frozenset()):
+    a, b = _running(*procs, holding=holding)
     with a, b:
         fill_live(sessions)
     return [s.live for s in sessions]
@@ -102,16 +102,15 @@ class TestFillLive:
         # cx-2 might be what another codex runs, or nothing: not said.
         assert found == [True, None]
 
-    def test_a_rollout_a_codex_process_holds_open_is_live(self, tmp_path):
-        rollout = tmp_path / "rollout.jsonl"
-        rollout.write_text("{}\n")
-        sessions = [Session(id="cx-1", provider="codex", content_path=str(rollout))]
-        found = _fill(
-            sessions,
-            ("codex", ("codex",)),
-            open_paths={live._realpath(str(rollout))},
-        )
-        assert found == [True]
+    def test_a_rollout_a_codex_process_holds_open_is_live(self):
+        sessions = [
+            Session(id="cx-1", provider="codex", content_path=ROLLOUT),
+            Session(id="cx-2", provider="codex", content_path="/r2.jsonl"),
+            Session(id="cx-3", provider="codex"),
+        ]
+        name = ROLLOUT.rpartition("/")[2]
+        found = _fill(sessions, ("codex", ("codex",)), holding={name})
+        assert found == [True, None, None]
 
     def test_pi_is_named_by_id_or_by_its_transcripts_path(self):
         by_id = Session(id="0199-aa", provider="pi", content_path="/a.jsonl")
@@ -201,9 +200,9 @@ class TestFillLive:
             ),
         ]
         a, b = _running(("opencode", ("opencode", "-s", "ses_a")))
-        with a, b, patch.object(live, "_process_places") as places:
+        with a, b, patch.object(live, "_process_places", return_value={}) as places:
             fill_live(sessions)
-        places.assert_not_called()
+        places.assert_called_once_with([])
         assert [s.live for s in sessions] == [True, None]
 
     @pytest.mark.parametrize(
@@ -217,7 +216,7 @@ class TestFillLive:
         # OpenCode writes one shared database: holding it open names no
         # session in particular.
         s = Session(id="ses_1", provider="opencode", content_path="/oc.db")
-        assert _fill([s], ("opencode", ("opencode",)), open_paths={"/oc.db"}) == [None]
+        assert _fill([s], ("opencode", ("opencode",)), holding={"oc.db"}) == [None]
 
     def test_an_unreadable_process_table_marks_nothing(self):
         s = Session(id="cx-1", provider="codex", content_path=ROLLOUT)
@@ -257,11 +256,11 @@ class TestFillLive:
             patch.object(
                 live, "agent_processes", return_value=_procs(("pi", ("node", "pi")))
             ),
-            patch.object(live, "_open_transcripts") as open_files,
+            patch.object(live, "_open_transcripts", return_value=set()) as open_files,
             patch.object(live, "_process_places", return_value={}),
         ):
             fill_live([s])
-        open_files.assert_not_called()
+        assert open_files.call_args.args[0] == []
 
     def test_nothing_is_run_when_no_agent_is_placed_by_folder(self):
         s = Session(id="cx-1", provider="codex", content_path=ROLLOUT)
@@ -326,7 +325,7 @@ def test_no_delete_when_what_a_running_agent_holds_cannot_be_found_out(
     with (
         patch.object(live, "agent_processes", return_value=running),
         patch.object(live, "_open_transcripts", return_value=None),
-        patch.object(live, "_process_places", return_value={}),
+        patch.object(live, "_process_places", return_value={101: None}),
     ):
         refused(codex, "which files it has open")
         refused(pi, "which folder it is in")
@@ -349,26 +348,73 @@ def test_delete_goes_ahead_where_no_process_can_be_read_at_all(monkeypatch):
     not sys.platform.startswith(("darwin", "linux")),
     reason="test_windows.py has a real process there",
 )
-def test_what_a_real_process_has_open_and_where_it_is(tmp_path):
-    rollout = tmp_path / "rollout-1.jsonl"
-    hold = "import sys; f = open(sys.argv[1], 'a'); print('up', flush=True); input()"
-    before = time.time()
-    held = subprocess.Popen(
-        [sys.executable, "-c", hold, str(rollout)],
-        cwd=tmp_path,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-    )
-    assert held.stdout.readline() == b"up\n"
-    real = live._realpath(str(rollout))
-    assert live._open_transcripts([held.pid], []) == {real}
-    folder, started = live._process_places([held.pid])[held.pid]
-    assert folder == live._realpath(str(tmp_path))
-    assert before - live._START_SLACK <= started <= time.time()
-    held.communicate(b"\n")
-    # It has ended, which is an answer, and not a question that failed.
-    assert live._open_transcripts([held.pid], []) == set()
-    assert live._process_places([held.pid]) == {}
+class TestARealProcess:
+    @pytest.fixture
+    def held(self, tmp_path):
+        """One with a rollout open, running in a folder of its own."""
+        rollout = tmp_path / "rollout-é.jsonl"
+        folder = tmp_path / "café (deleted)"
+        folder.mkdir()
+        hold = (
+            "import sys; f = open(sys.argv[1], 'a'); print('up', flush=True); input()"
+        )
+        process = subprocess.Popen(
+            [sys.executable, "-c", hold, str(rollout)],
+            cwd=folder,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+        assert process.stdout.readline() == b"up\n"
+        yield SimpleNamespace(pid=process.pid, folder=folder, end=process.communicate)
+        process.kill()
+        process.wait()
+
+    @pytest.mark.parametrize("locale", ["C", "en_US.UTF-8"])
+    def test_says_what_it_has_open_and_where_it_is(self, held, locale, monkeypatch):
+        monkeypatch.setenv("LC_ALL", locale)
+        assert live._open_transcripts([held.pid], []) == {"rollout-é.jsonl"}
+        folder, started = live._process_places([held.pid])[held.pid]
+        assert folder == live._realpath(str(held.folder))
+        assert abs(time.time() - started) < 60
+
+    def test_is_still_where_it_was_when_its_folder_is_removed(self, held):
+        here = live._realpath(str(held.folder))
+        held.folder.rmdir()
+        folder, _started = live._process_places([held.pid])[held.pid]
+        assert folder == here
+
+    def test_has_no_place_once_it_ends_and_none_while_it_will_not_say(
+        self, held, monkeypatch
+    ):
+        def refuses(pids):
+            raise PermissionError
+
+        with monkeypatch.context() as patched:
+            patched.setattr(live, "_linux_places", refuses)
+            patched.setattr(live, "_darwin_places", refuses)
+            assert live._process_places([held.pid]) == {held.pid: None}
+        held.end(b"\n")
+        assert live._open_transcripts([held.pid], []) == set()
+        assert live._process_places([held.pid]) == {}
+
+
+@pytest.mark.parametrize(
+    ("answer", "found"),
+    [
+        # As root in a container that may not look into every process.
+        (PermissionError, None),
+        # That file has been closed since, or the whole process has ended.
+        (FileNotFoundError, []),
+        (ProcessLookupError, []),
+    ],
+)
+def test_a_linux_process_that_does_not_say_what_a_file_is(answer, found, monkeypatch):
+    def readlink(path):
+        raise answer
+
+    monkeypatch.setattr(live.os, "listdir", lambda folder: ["3"])
+    monkeypatch.setattr(live.os, "readlink", readlink)
+    assert live._linux_open_files([8]) == found
 
 
 # -- CLI ----------------------------------------------------------------------
