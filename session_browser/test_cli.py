@@ -13,6 +13,7 @@ import pytest
 
 from session_browser.cli import run_cli
 from session_browser.discovery import Session
+from session_browser.test_transcript import make_opencode_v2_db
 
 # The time get --format text puts before each role: dated when the day changes.
 _STAMP = r"(?:\d{4}-\d\d-\d\d )?\d\d:\d\d:\d\dZ "
@@ -4346,6 +4347,68 @@ class TestCalls:
         assert contract["call"] == _key_union(calls)
         assert contract["count"] == _key_union(payloads[1]["counts"])
         assert contract["filters"] == _key_union(p["filters"] for p in payloads)
+
+
+def test_calls_and_get_read_an_opencode_session(tmp_path, monkeypatch, capsys):
+    """Discovery to output, over a database that keeps pieces as rows: the
+    reply is there, and a call is listed with what came of it."""
+    shell = {"type": "tool", "id": "call_1", "name": "shell"}
+    make_opencode_v2_db(
+        tmp_path,
+        {
+            "ses_a": {
+                "messages": [
+                    ("user", {"text": "count the wombats"}),
+                    (
+                        "assistant",
+                        {"content": []},
+                        [
+                            {
+                                **shell,
+                                "time": {
+                                    "created": 1792348002100,
+                                    "completed": 1792348002900,
+                                },
+                                "state": {
+                                    "status": "completed",
+                                    "input": {"command": "frob --count"},
+                                    "content": [{"type": "text", "text": "no pen"}],
+                                    "metadata": {"exit": 3},
+                                },
+                            },
+                            {
+                                **shell,
+                                "id": "call_2",
+                                "state": {
+                                    "status": "running",
+                                    "input": {"command": "frob --wait"},
+                                },
+                            },
+                            {"type": "text", "text": "there is no pen"},
+                        ],
+                    ),
+                ]
+            }
+        },
+        part_table=True,
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    assert run_cli(["calls", "frob", "--provider", "opencode"]) == 0
+    calls = json.loads(capsys.readouterr().out)["calls"]
+    assert [
+        (c["tool"], c["input"], c["result"], c["is_error"], c["exit_code"])
+        for c in calls
+    ] == [
+        ("shell", 'shell({"command": "frob --count"})', "no pen", True, 3),
+        ("shell", 'shell({"command": "frob --wait"})', None, None, None),
+    ]
+    assert calls[0]["timestamp"] == "2026-10-18T18:26:42.100000+00:00"
+
+    argv = ["get", "opencode:ses_a", "--role", "assistant", "--format", "json"]
+    assert run_cli(argv) == 0
+    entries = json.loads(capsys.readouterr().out)["entries"]
+    assert [e["text"] for e in entries] == ["there is no pen"]
 
 
 class TestSortFirstSaid:

@@ -490,10 +490,11 @@ and arguments; "result" is the output entry, null when none was recorded.
 Both are clipped to --clip characters; *_chars give the full lengths.
 "is_error" is true when the provider marked the output failed, false when it
 did not, and null when no output was recorded; "exit_code" is null unless the
-provider recorded one (Codex does). A call is paired with its output by
-the provider's call id where it records one (Claude), else by order: each
-output answers the oldest unanswered call before it, of the same tool. Sessions come newest first, as
-list orders them (--sort oldest reverses it); a session's calls are in order.
+provider recorded one (Codex and OpenCode do). A call is paired with its
+output by the provider's call id where it records one (Claude, Grok, OpenCode),
+else by order: each output answers the oldest unanswered call before it, of the
+same tool. Sessions come newest first, as list orders them (--sort oldest
+reverses it); a session's calls are in order.
 "counts" appears only with --count-by: the word that follows PATTERN in each
 call's input, with how many calls used it, most first -- a subcommand table.
 {subagents}

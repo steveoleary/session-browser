@@ -3301,9 +3301,7 @@ def _opencode_entries_from_rows(
                 role = "system"
         if not part_data:
             continue
-        entry = _opencode_part_entry(part_data, role, part_ms or msg_ms)
-        if entry is not None:
-            yield entry
+        yield from _opencode_part_entries(part_data, role, part_ms or msg_ms)
 
 
 def _opencode_time(*stamps) -> str:
@@ -3315,47 +3313,94 @@ def _opencode_time(*stamps) -> str:
     return ""
 
 
-def _opencode_part_entry(
+def _opencode_part_entries(
     raw: str, msg_role: str, written: int | None = None
-) -> TranscriptEntry | None:
-    """Convert a single opencode part row into a TranscriptEntry, or None.
+) -> Iterator[TranscriptEntry]:
+    """The entries of a single v1 part row: none, one, or a call and its output.
 
     *written* is when the row was, in epoch ms: a text part's time. A tool
-    part says for itself when it started, in ``state.time``."""
-    try:
-        data = json.loads(raw)
-    except (json.JSONDecodeError, TypeError):
-        return None
-    if not isinstance(data, dict):
-        return None
+    part says for itself when it ran, in ``state.time``."""
+    data = _opencode_json(raw)
+    if data is None:
+        return
     ptype = data.get("type", "")
     if ptype == "text":
         text = data.get("text", "")
-        if not text:
-            return None
-        return TranscriptEntry(msg_role, text, _opencode_time(written))
-    if ptype == "tool":
-        name = data.get("tool", "") or "?"
-        state = data.get("state", {}) or {}
-        if not isinstance(state, dict):
-            state = {}
-        inp = state.get("input", {})
-        args = inp if isinstance(inp, str) else json.dumps(inp, ensure_ascii=False)
-        text = f"{name}({args})"
-        status = state.get("status", "")
-        if status:
-            text += f" [{status}]"
-        out = state.get("output", "")
-        if isinstance(out, str) and out:
-            text += f"\n{out}"
-        metadata: dict = {"tool": name}
-        if status == "error":
-            metadata["is_error"] = True
-        ran = state.get("time")
-        started = ran.get("start") if isinstance(ran, dict) else None
-        return TranscriptEntry("tool", text, _opencode_time(started, written), metadata)
+        if text:
+            yield TranscriptEntry(msg_role, text, _opencode_time(written))
+    elif ptype == "tool":
+        state = _opencode_dict(data.get("state"))
+        ran = _opencode_dict(state.get("time"))
+        yield from _opencode_tool_entries(
+            data.get("tool", "") or "?",
+            data.get("callID"),
+            state,
+            (state.get("output"), state.get("error")),
+            _opencode_time(ran.get("start"), written),
+            _opencode_time(ran.get("end"), ran.get("start"), written),
+        )
     # step-start / step-finish / reasoning / snapshots: internal, skipped.
-    return None
+
+
+def _opencode_dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+# The states of a call that has not finished. Named rather than their
+# opposite, so that an output is kept when a later release adds a state.
+_OPENCODE_UNFINISHED = ("pending", "running", "streaming")
+
+
+def _opencode_tool_entries(
+    name: str,
+    call_id,
+    state: dict,
+    outputs: Iterable,
+    called: str,
+    answered: str,
+) -> Iterator[TranscriptEntry]:
+    """A tool call, then what came of it: the shape every other provider has.
+
+    OpenCode keeps a call and its output in one record, and one entry of the
+    two hid the call from `calls`, which reads entries of kind "call", and
+    credited the call with whatever its output happened to say. Both schemas
+    come through here, so a session reads the same whichever it was stored
+    under: *outputs* is the texts, in order, wherever the schema keeps them.
+
+    Each text is an entry of its own, never a join, as Pi's are: joined text
+    can match a phrase that no single value of the raw row holds, which the
+    raw prefilter would then rule out. 52 of 1,565 calls here have two
+    (2026-12-22), the second nearly always a shell's "Exit code: 1" note.
+
+    The shell records its exit code in ``state.metadata.exit`` while the
+    state stays "completed", so a non-zero one is a failure, as Codex's is. A
+    code-mode script that fails says so in ``state.metadata.error`` alone. A
+    failure is kept even when it left no text, because the entry is what
+    carries the mark; a success that printed nothing is not.
+    """
+    inp = state.get("input", {})
+    args = inp if isinstance(inp, str) else _json_compact(inp)
+    call: dict = {"kind": "call", "tool": name}
+    output: dict = {"kind": "output"}
+    if call_id:
+        call["id"] = output["call_id"] = call_id
+    yield TranscriptEntry("tool", f"{name}({args})", called, call)
+    status = state.get("status")
+    if status in _OPENCODE_UNFINISHED:
+        return
+    metadata = _opencode_dict(state.get("metadata"))
+    code = metadata.get("exit")
+    if type(code) is int:
+        output["exit_code"] = code
+    else:
+        code = 0
+    if code or status == "error" or metadata.get("error") is True:
+        output["is_error"] = True
+    texts = [text for text in outputs if isinstance(text, str) and text]
+    if not texts and "is_error" in output:
+        texts = [""]
+    for text in texts:
+        yield TranscriptEntry("tool", text, answered, output)
 
 
 def _opencode_v2_entries_from_rows(
@@ -3395,9 +3440,7 @@ def _opencode_v2_entries_from_rows(
                 content = [(piece, msg_ms) for piece in content]
             for piece, written in content:
                 if isinstance(piece, dict):
-                    entry = _opencode_v2_piece_entry(piece, written)
-                    if entry is not None:
-                        yield entry
+                    yield from _opencode_v2_piece_entries(piece, written)
         elif mtype == "user":
             text = msg.get("text")
             if isinstance(text, str) and text:
@@ -3449,58 +3492,44 @@ def _opencode_v2_synthetic_entry(msg: dict, ts: str) -> TranscriptEntry | None:
     return TranscriptEntry("system", text, ts, entry_meta)
 
 
-def _opencode_v2_piece_entry(
+def _opencode_v2_piece_entries(
     piece: dict, written: int | None = None
-) -> TranscriptEntry | None:
-    """One piece of a v2 assistant message, rendered as v1 renders its part.
+) -> Iterator[TranscriptEntry]:
+    """The entries of one piece of a v2 assistant message, as v1's part has.
 
-    The tool shape moved: ``name`` for v1's ``tool``, output as a list of
-    content blocks in ``state.content`` rather than a ``state.output`` string,
-    and a failure as ``state.error.message``. The rendered text and metadata
-    are kept identical to v1's, so a session reads the same whichever schema
-    it was stored under.
+    The tool shape moved: ``name`` and ``id`` for v1's ``tool`` and
+    ``callID``, the output a list of content blocks in ``state.content``
+    rather than a ``state.output`` string, a failure ``state.error.message``
+    rather than a string, and when it ran in the piece rather than its state.
 
     *written* is when the piece's row was, in epoch ms, or its message when it
-    has no row. Text carries no time of its own; a tool does, in ``time``.
+    has no row. Text carries no time of its own.
     """
     ptype = piece.get("type")
     if ptype == "text":
         text = piece.get("text")
-        if not isinstance(text, str) or not text:
-            return None
-        return TranscriptEntry("assistant", text, _opencode_time(written))
-    if ptype != "tool":
-        return None  # reasoning, and anything newer: internal, skipped
-    name = piece.get("name", "") or "?"
-    state = piece.get("state")
-    if not isinstance(state, dict):
-        state = {}
-    inp = state.get("input", {})
-    args = inp if isinstance(inp, str) else json.dumps(inp, ensure_ascii=False)
-    text = f"{name}({args})"
-    status = state.get("status", "")
-    if status:
-        text += f" [{status}]"
-    blocks = state.get("content")
-    if isinstance(blocks, list):
-        out = "\n".join(
-            b["text"]
-            for b in blocks
-            if isinstance(b, dict) and isinstance(b.get("text"), str) and b["text"]
+        if isinstance(text, str) and text:
+            yield TranscriptEntry("assistant", text, _opencode_time(written))
+    elif ptype == "tool":
+        state = _opencode_dict(piece.get("state"))
+        ran = _opencode_dict(piece.get("time"))
+        blocks = state.get("content")
+        # An image a tool read is a block with no text, and yields nothing.
+        outputs = [
+            block.get("text")
+            for block in (blocks if isinstance(blocks, list) else ())
+            if isinstance(block, dict)
+        ]
+        outputs.append(_opencode_dict(state.get("error")).get("message"))
+        yield from _opencode_tool_entries(
+            piece.get("name", "") or "?",
+            piece.get("id"),
+            state,
+            outputs,
+            _opencode_time(ran.get("created"), written),
+            _opencode_time(ran.get("completed"), ran.get("created"), written),
         )
-        if out:
-            text += f"\n{out}"
-    error = state.get("error")
-    if isinstance(error, dict):
-        message = error.get("message")
-        if isinstance(message, str) and message:
-            text += f"\n{message}"
-    metadata: dict = {"tool": name}
-    if status == "error":
-        metadata["is_error"] = True
-    ran = piece.get("time")
-    started = ran.get("created") if isinstance(ran, dict) else None
-    return TranscriptEntry("tool", text, _opencode_time(started, written), metadata)
+    # reasoning, and anything newer: internal, skipped.
 
 
 # ---------------------------------------------------------------------------

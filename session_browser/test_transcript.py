@@ -20,7 +20,7 @@ from session_browser.transcript import (
     Transcript,
     TranscriptEntry,
     TranscriptUnreadable,
-    _opencode_part_entry,
+    _opencode_part_entries,
     canonical_id,
     entry_matches_roles,
     find_entry_matches,
@@ -1882,12 +1882,12 @@ class TestOpencodeParser:
             ("user", "please fix auth"),
             ("assistant", "fixing now"),
         ]
-        tool = t.entries[2]
-        assert tool.role == "tool"
-        assert tool.text.startswith('bash({"command": "pytest -q"}) [completed]')
-        assert tool.text.endswith("v" * 800 + " END")  # old code cut at 500
+        call, output = t.entries[2:4]
+        assert (call.role, call.text) == ("tool", 'bash({"command": "pytest -q"})')
+        # Never cut: truncation is a display-level concern.
+        assert (output.role, output.text) == ("tool", "v" * 800 + " END")
         # step-start parts are internal state: never an entry.
-        assert len(t.entries) == 3
+        assert len(t.entries) == 4
         assert all("SECRET-SNAP" not in e.text for e in t.entries)
 
     def test_missing_db_is_unreadable(self, tmp_path):
@@ -1899,36 +1899,6 @@ class TestOpencodeParser:
             pytest.raises(TranscriptUnreadable),
         ):
             load_transcript(s)
-
-    def test_tool_part_error_status_captured(self):
-        """A tool part with state.status == 'error' must carry is_error
-        metadata; other statuses must not."""
-        failed = _opencode_part_entry(
-            json.dumps(
-                {
-                    "type": "tool",
-                    "tool": "bash",
-                    "state": {
-                        "status": "error",
-                        "input": {"command": "make"},
-                        "output": "exit 2",
-                    },
-                }
-            ),
-            "assistant",
-        )
-        assert failed.metadata == {"tool": "bash", "is_error": True}
-        ok = _opencode_part_entry(
-            json.dumps(
-                {
-                    "type": "tool",
-                    "tool": "bash",
-                    "state": {"status": "completed", "input": {}},
-                }
-            ),
-            "assistant",
-        )
-        assert ok.metadata == {"tool": "bash"}
 
     # ------------------------------------------------------------------
     # Non-dict JSON guard gap (Task 6)
@@ -2258,6 +2228,123 @@ def _oc_iso(ms: int) -> str:
     return datetime.fromtimestamp((OC_T0 + ms) / 1000, tz=UTC).isoformat()
 
 
+def _text_blocks(*texts: str) -> list[dict]:
+    return [{"type": "text", "text": text} for text in texts]
+
+
+@pytest.mark.parametrize("shape", OPENCODE_SHAPES)
+@pytest.mark.parametrize(
+    ("tool", "outputs"),
+    [
+        (
+            _v2_tool("read", "completed", input={}, content=_text_blocks("ok")),
+            [("ok", {})],
+        ),
+        # The shell finishes "completed" whatever its command returned.
+        (
+            _v2_tool(
+                "shell",
+                "completed",
+                input={},
+                content=_text_blocks("fine"),
+                metadata={"exit": 0},
+            ),
+            [("fine", {"exit_code": 0})],
+        ),
+        (
+            _v2_tool(
+                "shell",
+                "completed",
+                input={},
+                content=_text_blocks("no such pen"),
+                metadata={"exit": 2},
+            ),
+            [("no such pen", {"exit_code": 2, "is_error": True})],
+        ),
+        # A silent failure: the mark has nowhere else to live.
+        (
+            _v2_tool("shell", "completed", input={}, content=[], metadata={"exit": 1}),
+            [("", {"exit_code": 1, "is_error": True})],
+        ),
+        # A silent success has nothing to say.
+        (
+            _v2_tool("shell", "completed", input={}, content=[], metadata={"exit": 0}),
+            [],
+        ),
+        (
+            _v2_tool(
+                "edit",
+                "error",
+                input={},
+                error={"type": "tool.execution", "message": "old text not found"},
+            ),
+            [("old text not found", {"is_error": True})],
+        ),
+        # A code-mode script that failed: only its metadata says so.
+        (
+            _v2_tool(
+                "execute",
+                "completed",
+                input={},
+                content=_text_blocks("Error: no wombat"),
+                metadata={"error": True},
+            ),
+            [("Error: no wombat", {"is_error": True})],
+        ),
+        # Never finished, even where it had printed something by then.
+        (_v2_tool("shell", "pending", input={}), []),
+        (
+            _v2_tool("shell", "running", input={}, content=_text_blocks("half")),
+            [],
+        ),
+    ],
+)
+def test_opencode_splits_a_tool_call_from_its_output(tmp_path, shape, tool, outputs):
+    """The same pair, or lone call, from every shape a database has kept."""
+    session = _opencode_in(shape, tmp_path, "go", [tool])
+    with (
+        patch("session_browser.transcript.Path.home", return_value=tmp_path),
+        patch("session_browser.discovery.Path.home", return_value=tmp_path),
+    ):
+        entries = load_transcript(session).entries[1:]
+    name, call_id = tool["name"], tool["id"]
+    assert [(e.role, e.text, e.metadata) for e in entries] == [
+        ("tool", f"{name}({{}})", {"kind": "call", "tool": name, "id": call_id}),
+        *(
+            ("tool", text, {"kind": "output", "call_id": call_id, **extra})
+            for text, extra in outputs
+        ),
+    ]
+
+
+def test_an_opencode_output_of_two_texts_is_two_entries():
+    # Joined, they would match a phrase that is in neither, and that the raw
+    # prefilter would have ruled out.
+    piece = _v2_tool(
+        "shell",
+        "completed",
+        input={"command": "frob"},
+        content=[
+            *_text_blocks("no such pen"),
+            {"type": "file", "uri": "data:image/png;base64,SECRET", "mime": "x"},
+            *_text_blocks("Exit code: 3"),
+        ],
+        metadata={"exit": 3},
+    )
+    call, *outputs = transcript_mod._opencode_v2_piece_entries(piece)
+    assert call.text == 'shell({"command": "frob"})'
+    assert [e.text for e in outputs] == ["no such pen", "Exit code: 3"]
+    assert all(e.metadata["is_error"] for e in outputs)
+
+
+def test_an_opencode_1_part_that_is_not_an_object_yields_nothing():
+    for raw in ("[1]", "not json", None, json.dumps({"type": "step-finish"})):
+        assert list(_opencode_part_entries(raw, "assistant")) == []
+    # A tool part with nothing in it is still a call.
+    (call,) = _opencode_part_entries(json.dumps({"type": "tool"}), "assistant")
+    assert (call.text, call.metadata) == ("?({})", {"kind": "call", "tool": "?"})
+
+
 @pytest.mark.parametrize("shape", OPENCODE_SHAPES)
 def test_opencode_entries_carry_their_times(tmp_path, shape):
     session = _opencode_in(
@@ -2288,6 +2375,7 @@ def test_opencode_entries_carry_their_times(tmp_path, shape):
         ("count the wombats", _oc_iso(1000)),
         ("looking", _oc_iso(2000)),
         ("read", _oc_iso(2300)),
+        ("three", _oc_iso(2900)),
         ("glob", _oc_iso(2000 + row * 2)),
     ]
     text = render_text(t, timestamps=True)
@@ -2468,46 +2556,28 @@ class TestOpencodeV2:
             ("user", "please fix auth", None),
             (
                 "tool",
-                'read({"path": "auth.py"}) [completed]\ndef login(): ...',
-                {"tool": "read"},
+                'read({"path": "auth.py"})',
+                {"kind": "call", "tool": "read", "id": "call_read"},
             ),
             (
                 "tool",
-                (
-                    'read({"offset": 99, "path": "auth.py"}) [error]\n'
-                    "Offset 99 is out of range"
-                ),
-                {"tool": "read", "is_error": True},
+                "def login(): ...",
+                {"kind": "output", "call_id": "call_read"},
+            ),
+            (
+                "tool",
+                'read({"offset": 99, "path": "auth.py"})',
+                {"kind": "call", "tool": "read", "id": "call_read"},
+            ),
+            (
+                "tool",
+                "Offset 99 is out of range",
+                {"kind": "output", "call_id": "call_read", "is_error": True},
             ),
             ("assistant", "fixed the login check", None),
         ]
         # Reasoning and the idle row are bookkeeping, as v1's step parts are.
         assert all("SECRET-REASONING" not in e.text for e in t.entries)
-
-    def test_a_tool_renders_identically_under_either_schema(self):
-        v1 = _opencode_part_entry(
-            json.dumps(
-                {
-                    "type": "tool",
-                    "tool": "bash",
-                    "state": {
-                        "status": "completed",
-                        "input": {"command": "make"},
-                        "output": "ok",
-                    },
-                }
-            ),
-            "assistant",
-        )
-        v2 = transcript_mod._opencode_v2_piece_entry(
-            _v2_tool(
-                "bash",
-                "completed",
-                input={"command": "make"},
-                content=[{"type": "text", "text": "ok"}],
-            )
-        )
-        assert (v2.role, v2.text, v2.metadata) == (v1.role, v1.text, v1.metadata)
 
     def test_unknown_rows_and_malformed_data_are_skipped(self):
         rows = _v2_rows(
@@ -2622,8 +2692,7 @@ class TestOpencodeV2:
             "the rows",
         ]
         tool = [e.text for e in entries if e.role == "tool"]
-        assert tool[0].startswith('read({"path": "pen.txt"})')
-        assert "three bilbies" in tool[-1]
+        assert tool == ['read({"path": "pen.txt"})', "three bilbies"]
         # The bulk search reads the same rows, so it holds the same entries.
         assert found.entries == entries
 
