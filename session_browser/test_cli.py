@@ -5120,6 +5120,7 @@ def test_calls_and_get_read_an_opencode_session(tmp_path, monkeypatch, capsys):
         part_table=True,
     )
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Windows' home
 
     assert run_cli(["calls", "frob", "--provider", "opencode"]) == 0
     calls = json.loads(capsys.readouterr().out)["calls"]

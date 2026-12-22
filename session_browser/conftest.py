@@ -51,6 +51,40 @@ def _text_files_as_everywhere_else():
     patch.undo()
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _an_app_at_work_does_not_look_idle():
+    """``Pilot.pause()`` goes on once the process has stopped using the CPU,
+    which Textual reads off ``process_time()``. Windows moves that clock in
+    steps of 15.6 ms, so an app halfway through its work looks idle, and a test
+    goes on to check for results that are not in yet: one failed four times in
+    six. Its count of CPU cycles has no such steps.
+    """
+    if sys.platform != "win32":
+        yield
+        return
+    import ctypes
+
+    from textual import _wait
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel32.QueryProcessCycleTime.argtypes = (
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint64),
+    )
+    this_process = kernel32.GetCurrentProcess()
+
+    def process_time() -> float:
+        cycles = ctypes.c_uint64()
+        kernel32.QueryProcessCycleTime(this_process, ctypes.byref(cycles))
+        return cycles.value / 3e9  # 3 GHz, near enough to be compared with 1 ms
+
+    patch = pytest.MonkeyPatch()
+    patch.setattr(_wait, "process_time", process_time)
+    yield
+    patch.undo()
+
+
 def _named(method, **defaults):
     def call(self, *args, **kwargs):
         return method(self, *args, **{**defaults, **kwargs})
