@@ -12,11 +12,11 @@ cannot give. It judges nothing: read the rows. The settle time includes this
 machine's noise and is for comparing two revisions run back to back, not for
 quoting.
 
-``--repo`` runs another checkout's code, for a before/after. It is needed
-because an editable install answers ``import session_browser`` through an
-import hook that outranks ``sys.path``: with ``PYTHONPATH`` alone, the
-"baseline" run silently imports this checkout and the two runs agree
-perfectly. The path printed first is the one that was imported.
+``--repo`` runs another checkout's code, for a before/after. Pointing
+``PYTHONPATH`` at one by hand is easy to get wrong: where the current directory
+comes first on the path, the "baseline" run silently imports this checkout and
+the two runs agree perfectly. The path printed first is the one that was
+imported.
 
 Your own live session is in the corpus and usually quotes the query, so it
 tends to sit at the top.

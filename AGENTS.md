@@ -413,9 +413,10 @@ waves, ranking or row text — which none of the above can see, because they
 drive the CLI. It runs the real app headlessly against your corpus and prints
 the rows a query shows, when it settled, and with `--expect ID` the row a
 session you name landed on. `--repo PATH` runs another checkout for a
-before/after, and is the only reliable way to: the editable install's import
-hook outranks `PYTHONPATH`, so a hand-rolled "baseline" run imports this
-checkout and agrees with itself.
+before/after. A hand-rolled one is easy to get wrong: from inside this
+checkout, `python -m` and `python -c` put the current directory ahead of
+`PYTHONPATH`, so the "baseline" imports this checkout and agrees with itself.
+`python -P` leaves the current directory out, which is what `scripts/dev` does.
 
 ## The `session-browser` command
 
