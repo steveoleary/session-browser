@@ -522,9 +522,9 @@ call are two records with one "entry_index". Arguments, quoted text and heredoc
 bodies never match. Commands inside $(...), loops and bash -c "..." do, and so
 does one behind sudo, env, timeout, xargs, time, nice or nohup, which may be
 NAME themselves, with their own options as written or with none of them:
-"timeout 30 frob" and "timeout frob" both find timeout 30 frob list. A command that a loop repeats is one record. Not seen: a
-command that code assembled, and one handed to another program to run (ssh,
-find -exec).
+"timeout 30 frob" and "timeout frob" both find timeout 30 frob list. A command
+that a loop repeats is one record. Not seen: a command that code assembled, and
+one handed to another program to run (ssh, find -exec).
 "command" is that command's own source text, clipped as the rest are. It is
 present only with --command, in the envelope as the NAME asked for; text output
 shows it in the input column. --count-by then counts commands by the word after
