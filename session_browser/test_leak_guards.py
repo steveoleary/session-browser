@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ pytestmark = pytest.mark.skipif(
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GUARD_SCRIPTS = (
     "scripts/hooks/leak-patterns.sh",
+    "scripts/hooks/leak-names.sh",
     "scripts/hooks/leak-guard",
     "scripts/hooks/leak-guard-msg",
     "scripts/install-hooks.sh",
@@ -61,6 +63,16 @@ class GuardRepo:
     def configure_marker(self) -> None:
         self.git("config", "--add", "hooks.leakpattern", MARKER)
 
+    def knows(self, *rows: tuple[str, str]) -> None:
+        """What the installed command lists here: sessions and where they ran."""
+        listed = "".join(
+            f"{session}\t2027-01-01T00:00:00Z\t9\t1m\t{cwd}\ta title\n"
+            for session, cwd in rows
+        )
+        (self.root.parent / "sessions.txt").write_text(listed)
+        with contextlib.suppress(FileNotFoundError):
+            (self.root / ".git/leak-names").unlink()
+
 
 @pytest.fixture
 def guard_repo(tmp_path: Path) -> GuardRepo:
@@ -76,6 +88,12 @@ def guard_repo(tmp_path: Path) -> GuardRepo:
     fake_gitleaks = fake_bin / "gitleaks"
     fake_gitleaks.write_text("#!/bin/sh\nexit 0\n")
     fake_gitleaks.chmod(0o755)
+    # The real one would answer with the folders of whoever runs the tests.
+    listing = fake_bin / "session-browser"
+    listing.write_text(
+        f"#!/bin/sh\necho asked >> '{tmp_path}/asked'\ncat '{tmp_path}/sessions.txt'\n"
+    )
+    listing.chmod(0o755)
     env = os.environ.copy()
     env.update(
         {
@@ -85,6 +103,7 @@ def guard_repo(tmp_path: Path) -> GuardRepo:
             "GIT_AUTHOR_EMAIL": "guard@example.test",
             "GIT_COMMITTER_NAME": "Guard Test",
             "GIT_COMMITTER_EMAIL": "guard@example.test",
+            "HOME": "/Users/rowan",
             "LC_ALL": "C",
             "PATH": os.pathsep.join((str(fake_bin), env["PATH"])),
         }
@@ -167,6 +186,101 @@ def test_hooks_are_inert_without_clone_patterns(guard_repo: GuardRepo) -> None:
 
     assert staged.returncode == 0, staged.stderr
     assert message.returncode == 0, message.stderr
+
+
+SESSION = "0f9d2c44-7b1e-4a53-9c08-2f6d1e7ab390"
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ('CWD = "/Users/someone/Projects/quiet-harbour"', "quiet-harbour"),
+        ("cd ~/Projects/Quiet-Harbour/web", "quiet-harbour"),
+        ("see quiet-harbour.", "quiet-harbour"),
+        ("it ran in Paper Boats, a folder with a space", "paper boats"),
+        (f"session-browser get codex:{SESSION}", SESSION),
+        ("/Users/rowan/Library", "rowan"),
+        ("read on C:\\\\Users\\\\rowan", "rowan"),
+        ("a worktree of it, brisk-otter-41", "brisk-otter-41"),
+    ],
+)
+def test_a_name_only_this_machine_knows_is_refused(
+    guard_repo: GuardRepo, text: str, name: str
+) -> None:
+    guard_repo.knows(
+        (f"codex:{SESSION}", "/Users/rowan/quiet-harbour/brisk-otter-41"),
+        ("pi:01", "C:\\Users\\Rowan\\Paper Boats"),
+    )
+    guard_repo.write("fixture file.py", f"ONE = 1\n{text}\n")
+    guard_repo.git("add", "fixture file.py")
+    message = guard_repo.write(".git/COMMIT_EDITMSG", f"fix: a subject\n\n{text}\n")
+
+    staged = guard_repo.script("scripts/hooks/leak-guard")
+    said = guard_repo.script("scripts/hooks/leak-guard-msg", str(message))
+
+    assert (staged.returncode, said.returncode) == (1, 1)
+    assert f"  fixture file.py:2  names '{name}'\n" in staged.stderr
+    assert f"  message line 3  names '{name}'\n" in said.stderr
+    assert "hooks.leakallow" in staged.stderr
+
+    guard_repo.git("config", "--add", "hooks.leakallow", name.title())
+    assert guard_repo.script("scripts/hooks/leak-guard").returncode == 0
+    allowed = guard_repo.script("scripts/hooks/leak-guard-msg", str(message))
+    assert allowed.returncode == 0, allowed.stderr
+
+
+def test_a_new_file_named_after_a_folder_here_is_refused(guard_repo: GuardRepo) -> None:
+    guard_repo.knows(("pi:01", "/Users/rowan/quiet-harbour"))
+    guard_repo.write("docs/quiet-harbour/notes.txt", "nothing to see\n")
+    guard_repo.git("add", "docs")
+
+    refused = guard_repo.script("scripts/hooks/leak-guard")
+
+    assert refused.returncode == 1
+    assert "notes.txt  (filename)  names 'quiet-harbour'" in refused.stderr
+
+
+def test_what_is_no_news_to_the_repository_passes(guard_repo: GuardRepo) -> None:
+    """An ordinary word is often a folder too, and so is a date."""
+    guard_repo.write("notes.txt", "the workshop is where it is made\n")
+    guard_repo.git("add", "notes.txt")
+    guard_repo.git("commit", "--quiet", "-m", "Add notes")
+    guard_repo.knows(
+        ("pi:01", "/Users/rowan/workshop/2027-01-04/.scratch/abc"),
+        ("pi:02", "/private/tmp/kitchen"),
+    )
+    text = "Workshop, 2027-01-04, .scratch, abc, kitchen and the workshopping\n"
+    guard_repo.write("notes.txt", text)
+    guard_repo.git("add", "notes.txt")
+    message = guard_repo.write(".git/COMMIT_EDITMSG", text)
+
+    staged = guard_repo.script("scripts/hooks/leak-guard")
+    said = guard_repo.script("scripts/hooks/leak-guard-msg", str(message))
+
+    assert (staged.returncode, staged.stderr) == (0, "")
+    assert (said.returncode, said.stderr) == (0, "")
+
+
+def test_the_names_are_asked_for_once_an_hour(guard_repo: GuardRepo) -> None:
+    guard_repo.knows(("pi:01", "/Users/rowan/quiet-harbour"))
+    message = guard_repo.write(".git/COMMIT_EDITMSG", "about quiet-harbour\n")
+    asked = guard_repo.root.parent / "asked"
+
+    def refused() -> bool:
+        guard = guard_repo.script("scripts/hooks/leak-guard-msg", str(message))
+        return guard.returncode == 1
+
+    assert refused()
+    assert refused()
+    assert asked.read_text().count("asked") == 1
+
+    # An hour on, and the command cannot answer: the last list still stands.
+    kept = guard_repo.root / ".git/leak-names"
+    os.utime(kept, (0, 0))
+    (guard_repo.root.parent / "sessions.txt").unlink()
+    assert refused()
+    assert asked.read_text().count("asked") == 2
+    assert list(kept.parent.glob("leak-names*")) == [kept]
 
 
 def test_installer_keeps_public_clones_on_standard_git_hooks(

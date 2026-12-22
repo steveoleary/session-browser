@@ -25,6 +25,7 @@ SCRIPTS = (
     "scripts/install-cli.sh",
     "scripts/install-hooks.sh",
     "scripts/hooks/leak-patterns.sh",
+    "scripts/hooks/leak-names.sh",
     "scripts/hooks/leak-guard",
     "scripts/hooks/leak-guard-msg",
 )
@@ -54,6 +55,9 @@ class Checkout:
             directory.mkdir()
         (fake_bin / "uv").write_text(FAKE_UV)
         (fake_bin / "uv").chmod(0o755)
+        # The guards ask this for the names of the machine; not for the author's.
+        (fake_bin / "session-browser").write_text("#!/bin/sh\n")
+        (fake_bin / "session-browser").chmod(0o755)
         self.env = {
             **os.environ,
             "GIT_CONFIG_GLOBAL": os.devnull,

@@ -28,7 +28,7 @@ set -uo pipefail
 max_report="${LEAK_GUARD_MAX_REPORT:-6}"
 
 top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-lib="${top}/scripts/hooks/leak-patterns.sh"
+hooks="${top}/scripts/hooks"
 
 refuse() {
   printf 'leak-guard (message): refusing this commit\n%s\n\n' "$1" >&2
@@ -42,8 +42,10 @@ refuse() {
 # nothing on exactly the day it was needed.
 [ -n "$top" ] || refuse "
   not inside a git repository, so nothing could be checked"
-[ -r "$lib" ] || refuse "
-  cannot read $lib, so the pattern list could not be loaded"
+for lib in "$hooks/leak-patterns.sh" "$hooks/leak-names.sh"; do
+  [ -r "$lib" ] || refuse "
+  cannot read $lib, so the list it loads was not checked"
+done
 
 msgfile="${1:-}"
 [ -n "$msgfile" ] && [ -r "$msgfile" ] || refuse "
@@ -51,9 +53,10 @@ msgfile="${1:-}"
   (re-run scripts/install-hooks.sh — the hook is wired wrong)"
 
 # shellcheck source=scripts/hooks/leak-patterns.sh
-. "$lib"
+. "$hooks/leak-patterns.sh"
+# shellcheck source=scripts/hooks/leak-names.sh
+. "$hooks/leak-names.sh"
 leak_read_patterns
-[ ${#patterns[@]} -eq 0 ] && exit 0
 
 # Everything above the scissors line is checked — COMMENT LINES INCLUDED.
 #
@@ -77,7 +80,8 @@ message="$(awk -v s="$scissors" 'index($0, s) { exit } { print }' "$msgfile")"
 fail=0
 report=""
 
-for pat in "${patterns[@]}"; do
+# The plain "${patterns[@]}" of an empty array is an error under set -u in bash 3.2.
+for pat in ${patterns[@]+"${patterns[@]}"}; do
   # grep rather than `git grep`: a message is not a file in the index, so git
   # grep cannot reach it. Both read the same POSIX basic-regexp dialect, which
   # is what the configured patterns are written in. -i to match the guard's
@@ -103,6 +107,15 @@ for pat in "${patterns[@]}"; do
   … and $((n_hits - max_report)) more match(es) for '${pat}'"
   fi
 done
+
+# The folders and sessions of this machine: see scripts/hooks/leak-names.sh.
+names="$(printf '%s\n' "$message" \
+  | LC_ALL=C awk '{ print "message line " NR "\t" $0 }' | leak_new_names)"
+if [ -n "$names" ]; then
+  report="${report}
+${names}"
+  fail=1
+fi
 
 [ "$fail" -eq 0 ] || refuse "$report"
 

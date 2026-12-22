@@ -55,10 +55,11 @@ top="$(git rev-parse --show-toplevel)"
 guard="$top/scripts/hooks/leak-guard"
 msg_guard="$top/scripts/hooks/leak-guard-msg"
 lib="$top/scripts/hooks/leak-patterns.sh"
+names_lib="$top/scripts/hooks/leak-names.sh"
 
-[ -f "$guard" ] || die "missing $guard"
-[ -f "$msg_guard" ] || die "missing $msg_guard"
-[ -f "$lib" ] || die "missing $lib"
+for needed in "$guard" "$msg_guard" "$lib" "$names_lib"; do
+  [ -f "$needed" ] || die "missing $needed"
+done
 
 mode="install"
 add_pattern=""
@@ -191,7 +192,14 @@ if [ "$mode" = "check" ]; then
   done
   n="$(pattern_count)"
   printf '%-12s %s configured in this clone\n' "patterns" "${n:-0}"
-  [ "${n:-0}" -gt 0 ] || printf '%-12s none — the guards will pass everything until you add some\n' "patterns"
+  [ "${n:-0}" -gt 0 ] || printf '%-12s none — the guards know only the names below until you add some\n' "patterns"
+  # shellcheck source=scripts/hooks/leak-names.sh
+  . "$names_lib"
+  if known="$(leak_names_list)"; then
+    printf '%-12s %s of this machine'"'"'s folders and sessions known\n' "names" "$(grep -c . "$known")"
+  else
+    printf '%-12s none — no session-browser command here to ask\n' "names"
+  fi
   exit "$status"
 fi
 
@@ -216,7 +224,8 @@ done
 
 n="$(pattern_count)"
 if [ "${n:-0}" -eq 0 ]; then
-  printf '\nNo patterns configured yet — the guards will pass everything.\n'
+  printf '\nNo patterns configured yet — the guards know only the folders and sessions\n'
+  printf 'the session-browser command lists here (scripts/hooks/leak-names.sh).\n'
   printf 'Add them to this clone (they are never tracked or pushed):\n'
   printf '  scripts/install-hooks.sh --add-pattern <text>\n'
 else

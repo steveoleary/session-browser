@@ -521,11 +521,17 @@ git config --get-all hooks.leakpattern      # read them back
 A clone with no patterns configured is a clone with nothing to hide, which is
 the right default for a public repo and for anyone else who clones it.
 
-**The guard knows the list, not that your example is real.** A fixture, a code
-comment, a README example or a commit message taken from a real search or a
-real session carries names the list never had: a ticket id, a product, a
-directory. Invent the example, and label a measured query `A B` rather than
-quote it.
+**Both guards also know this machine's own names**: the folders agents have worked
+in here, the ids of their sessions and the name of the home folder, asked of the
+installed `session-browser` command (`scripts/hooks/leak-names.sh`). One that the
+repository has never held is refused, since it came out of a real session. An
+ordinary word refused that way is allowed, in this clone, with
+`git config --add hooks.leakallow 'the-word'`.
+
+**Neither knows that your example is real.** A fixture, a code comment, a README
+example or a commit message taken from a real search or a real session carries
+what no list has: a ticket id, a product, somebody's sentence. Invent the example,
+and label a measured query `A B` rather than quote it.
 
 **Ignore rules for whatever you run alongside this repo belong in
 `.git/info/exclude`, not in `.gitignore`.** Local tooling — an editor's state, a

@@ -30,6 +30,9 @@
 #     teaches you to reach for --no-verify by reflex and buys nothing.
 #     Whole-repo assurance belongs in the preflight script, not here.
 #   * file PATHS, since a filename can carry a name just as well as a line can
+#   * the lines being ADDED, and new paths, for a name this machine knows and the
+#     repository does not: a folder an agent has worked in here, a session's id.
+#     scripts/hooks/leak-names.sh says where those come from and how to allow one.
 #
 # Optionally also checks the author identity, when this clone sets:
 #
@@ -60,21 +63,23 @@ if [ -n "$expected" ]; then
 fi
 
 # --- patterns -----------------------------------------------------------------
-lib="$(git rev-parse --show-toplevel)/scripts/hooks/leak-patterns.sh"
-if [ ! -r "$lib" ]; then
-  # Refuse rather than pass: a guard that cannot load its list has checked
-  # nothing, and saying so is the only honest outcome.
-  printf 'leak-guard: refusing this commit\n\n  cannot read %s\n\n' "$lib" >&2
-  printf 'To commit anyway: git commit --no-verify\n' >&2
-  exit 1
-fi
+hooks="$(git rev-parse --show-toplevel)/scripts/hooks"
+for lib in "$hooks/leak-patterns.sh" "$hooks/leak-names.sh"; do
+  if [ ! -r "$lib" ]; then
+    # Refuse rather than pass: a guard that cannot load its list has checked
+    # nothing, and saying so is the only honest outcome.
+    printf 'leak-guard: refusing this commit\n\n  cannot read %s\n\n' "$lib" >&2
+    printf 'To commit anyway: git commit --no-verify\n' >&2
+    exit 1
+  fi
+done
 # shellcheck source=scripts/hooks/leak-patterns.sh
-. "$lib"
+. "$hooks/leak-patterns.sh"
+# shellcheck source=scripts/hooks/leak-names.sh
+. "$hooks/leak-names.sh"
 leak_read_patterns
 
-if [ ${#patterns[@]} -eq 0 ]; then
-  [ "$fail" -eq 0 ] && exit 0
-else
+if [ ${#patterns[@]} -gt 0 ]; then
   # Nothing staged means nothing to check; --cached against HEAD covers the
   # first commit too, where HEAD does not yet exist.
   staged="$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null || true)"
@@ -124,6 +129,27 @@ else
       done <<< "$staged"
     done
   fi
+fi
+
+# --- names --------------------------------------------------------------------
+# "file:line<TAB>text" for each line being added, then each new path. The prefix is
+# given because a clone's settings can change it, and git ends the header of a path
+# that has a space in it with a tab.
+staged_lines() {
+  git diff --cached -U0 --no-color --no-ext-diff --dst-prefix=b/ --diff-filter=ACMR \
+    | LC_ALL=C awk '
+        /^--- /             { header = 1; next }
+        header && /^\+\+\+ / { file = substr($0, 7); sub(/\t$/, "", file); header = 0; next }
+        /^@@ /              { split($3, at, ","); n = substr(at[1], 2) - 1; next }
+        /^\+/               { n++; print file ":" n "\t" substr($0, 2) }'
+  git diff --cached --name-only --diff-filter=ACR \
+    | LC_ALL=C awk '{ print $0 "  (filename)\t" $0 }'
+}
+names="$(staged_lines | leak_new_names)"
+if [ -n "$names" ]; then
+  report="${report}
+${names}"
+  fail=1
 fi
 
 if [ "$fail" -ne 0 ]; then
