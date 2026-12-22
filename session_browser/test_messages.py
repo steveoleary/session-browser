@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import replace
+from itertools import pairwise
 
 import pytest
 
@@ -277,6 +278,34 @@ class TestCopies:
         found = cli("--role", "user,assistant")
         assert len(found["messages"]) == 6
         assert not [w for w in found["warnings"] if "copies" in w]
+
+    def test_what_two_sessions_were_each_told_is_not_a_copy(self, cli):
+        """Started together, each can get the same reply in the same
+        millisecond, and it may be all the answer that session has."""
+        said = [
+            ("user", "05T10:00", "look at the wombat"),
+            ("assistant", "05T10:01", "limit reached"),
+        ]
+        cli.add("a", said, cwd="/a")
+        cli.add("b", said, cwd="/b")
+        found = cli("--role", "assistant")
+        assert self.places(found) == ["b limit reached", "a limit reached"]
+        assert found["warnings"] == []
+        # What a person typed is one message, however many it was sent to.
+        assert self.places(cli()) == ["a look at the wombat"]
+
+    @pytest.mark.parametrize("hidden", [(), ("--exclude-cwd", "/two")])
+    def test_a_reply_is_a_copy_in_every_file_of_its_conversation(self, cli, hidden):
+        """The link names the file before only, and the filters may have left
+        that one out."""
+        said = [("user", "05T10:00", "go"), ("assistant", "05T10:01", "gone")]
+        files = [cli.add(sid, said, cwd=f"/{sid}") for sid in ("one", "two", "three")]
+        for old, new in pairwise(files):
+            old.continued_in, new.continued_from = new.id, old.id
+        assert self.places(cli("--role", "assistant", *hidden)) == ["one gone"]
+        # Two files that each name the other are not followed for ever.
+        files[0].continued_from = "three"
+        assert cli("--role", "assistant", *hidden)["messages"]
 
     def test_an_anchor_that_cannot_be_read_is_not_part_of_the_answer(self, resumed):
         os.unlink(resumed.sessions[-1].content_path)

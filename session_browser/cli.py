@@ -612,7 +612,9 @@ A message that several sessions hold is reported once, from the one that said
 it first, and a warning counts the copies. A Claude conversation resumed into a
 new file starts with a copy of the old one, and one prompt can be put to several
 sessions at once (a workflow's agents, a Codex /review). A copy has the same
-role, time and text; the same words typed twice are two messages.
+role, time and text; the same words typed twice are two messages. For any role
+but user it counts as one only between the files of one resumed conversation,
+since two sessions side by side can each be given the same reply at one time.
 With --output, stdout is output_confirmation; text output prints only "wrote".
 """.format(
     text=_text_column_contract(
@@ -3321,7 +3323,12 @@ def cmd_messages(args) -> int:
     candidates = apply_filters(
         discovered, args, bounds=bounds, apply_limit=False, warnings=warnings
     )
-    found, skipped = _messages_in(candidates, bounds, args, set(roles), warnings)
+    resumed = {
+        (s.provider, s.id): s.continued_from for s in discovered if s.continued_from
+    }
+    found, skipped = _messages_in(
+        candidates, bounds, args, set(roles), resumed, warnings
+    )
     # Ties go by session and place, so that the order is the same every time.
     found.sort(key=lambda m: (m[0], canonical_id(m[1]), m[2]))
     if args.sort == "recent":
@@ -3402,6 +3409,7 @@ def _messages_in(
     bounds: _Bounds,
     args,
     roles: set[str],
+    resumed: dict[tuple[str, str], str],
     warnings: list[str],
 ) -> tuple[list[tuple[datetime, Session, int, TranscriptEntry]], list]:
     """The messages of *sessions* that the window and the roles keep, each
@@ -3413,10 +3421,16 @@ def _messages_in(
     once: 103 a workflow's relay of the person's request to each of its
     agents, 8 a prompt put to several Pi models at once, 3 a Codex /review,
     which its reviewer's session records too, and 6 the history that a Claude
-    conversation resumed into a new file starts with. That one copied 238
-    tool entries as well. Two alike in one session stay, as get shows them:
-    parallel calls answer alike at one time. Not caught: three old Codex
-    forks, whose copy of the history has times of its own.
+    conversation resumed into a new file starts with. Two alike in one
+    session stay, as get shows them: parallel calls answer alike at one time.
+    Not caught: three old Codex forks, whose copy of the history has times of
+    its own.
+
+    What nobody typed is a copy only within one conversation, whose files
+    *resumed* links. That one copied 251 replies and tool entries, and 5 more
+    were alike by chance: sessions started together by a script, each told in
+    the same millisecond that the usage limit was reached, or each reading
+    the same file.
 
     Every entry of a session is loaded to keep a few of them. Reading only
     the wanted entries' bytes, by the sizes in the cache's index, would halve
@@ -3426,7 +3440,7 @@ def _messages_in(
     found = []
     skipped = []
     untimed = unplaced = copies = 0
-    first: dict[tuple[str, str, str], Session] = {}
+    first: dict[tuple, Session] = {}
     # An anchor that is left out still said what it said: a copy of it in the
     # session that went on from there is not that session's.
     left_out = {id(s) for s in bounds.leave_out}
@@ -3440,13 +3454,15 @@ def _messages_in(
                     SessionSearchResult(s, unreadable=True, warnings=[str(exc)])
                 )
             continue
+        conversation = _first_file(s, resumed)
         for i, entry in enumerate(entries):
             if not entry_matches_roles(entry, roles):
                 continue
             said = _parse_ts(entry.timestamp)
             owner = s
             if said is not None:
-                key = (entry.role, entry.timestamp, entry.text)
+                among = None if entry.role == "user" else conversation
+                key = (among, entry.role, entry.timestamp, entry.text)
                 owner = first.setdefault(key, s)
             if id(s) in left_out:
                 continue
@@ -3481,6 +3497,17 @@ def _messages_in(
 
 
 _NO_TIME = datetime.min.replace(tzinfo=UTC)
+
+
+def _first_file(s: Session, resumed: dict[tuple[str, str], str]) -> tuple[str, str]:
+    """The file the conversation in *s* began in: the same for every file it
+    was resumed into, whichever of them the filters keep."""
+    first = (s.provider, s.id)
+    seen = {first}
+    while (before := resumed.get(first)) and (s.provider, before) not in seen:
+        first = (s.provider, before)
+        seen.add(first)
+    return first
 
 
 def _said_it_first(s: Session) -> tuple:
