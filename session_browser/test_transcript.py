@@ -1008,7 +1008,20 @@ class TestCodexCommandFailures:
                 "Script failed\nWall time 0 seconds\nOutput:\nScript error:\nno such x",
                 {"kind": "output", "is_error": True},
             ),
+            (
+                # What it printed first need not end its line.
+                (
+                    "Script failed\nWall time 0 seconds\nOutput:\ndone"
+                    "Script error:\nExit code: 3\nWall time: 0 seconds\nOutput:\n"
+                ),
+                {"kind": "output", "exit_code": 3, "is_error": True},
+            ),
             ("Script completed\nOutput:\nExit code: 3", {"kind": "output"}),
+            (
+                # Python will not read a number of over 4,300 digits.
+                "Exit code: " + "1" * 5000,
+                {"kind": "output", "exit_code": 1111111111, "is_error": True},
+            ),
             ("plain file contents", {"kind": "output"}),
         ],
     )

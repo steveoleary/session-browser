@@ -4835,8 +4835,9 @@ _CODEX_EXIT_HEADS = (
     "Command: ",
     "Script failed\n",
 )
-_CODEX_SCRIPT_ERROR = "\nScript error:\nExit code: "
-_CODEX_EXIT_INT = re.compile(r"-?\d+")
+# What the script printed first runs straight up against this.
+_CODEX_SCRIPT_ERROR = "Script error:\nExit code: "
+_CODEX_EXIT_INT = re.compile(r"-?\d{1,10}")
 _CODEX_EXIT_JSON = re.compile(r'"exit_code"\s*:\s*')
 _CODEX_EXITED = "\nProcess exited with code "
 # The header block is short; the output after it can be megabytes and may
@@ -4864,7 +4865,7 @@ def _codex_exit_metadata(output: str) -> dict:
     elif output[0] == "S":
         meta = {"kind": "output", "is_error": True}
         at = output.find(_CODEX_SCRIPT_ERROR)
-        m = _CODEX_EXIT_INT.match(output, at + 26) if at >= 0 else None
+        m = _CODEX_EXIT_INT.match(output, at + 25) if at >= 0 else None
         if m is not None:
             meta["exit_code"] = int(m.group())
         return meta
