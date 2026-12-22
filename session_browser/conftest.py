@@ -106,3 +106,12 @@ def worker_processes(request, monkeypatch):
 def posix_shell(monkeypatch):
     """A resume command as macOS and Linux spell it, on any platform."""
     monkeypatch.setattr(resume, "_POWERSHELL", False)
+
+
+@pytest.fixture(autouse=True)
+def _a_status_message_outlasts_the_check_for_it(monkeypatch):
+    """The TUI's status line shows a message for 1.2 s, which a machine busy
+    with other test runs can take to get from the key press to the check."""
+    app = sys.modules.get("session_browser.app")
+    if app is not None:  # and not imported for the tests that have no use for it
+        monkeypatch.setattr(app.SessionBrowser, "_FLASH_DURATION", 60)
