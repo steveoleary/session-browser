@@ -1099,9 +1099,15 @@ def _local_midnight(day: date) -> datetime:
 
 
 def _parse_date(value: str, flag: str) -> datetime:
-    delta = _relative_delta(value)
-    if delta is not None:
-        return datetime.now(UTC) - delta
+    try:
+        delta = _relative_delta(value)
+        if delta is not None:
+            return datetime.now(UTC) - delta
+    except OverflowError:
+        raise CliError(
+            f"invalid {flag} date: {value!r} (further back than dates go)",
+            code="invalid_date",
+        ) from None
     day = _named_day(value)
     if day is not None:
         return _local_midnight(day)

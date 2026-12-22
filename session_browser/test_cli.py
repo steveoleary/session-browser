@@ -4648,6 +4648,21 @@ class TestRelativeDates:
         assert code == 1
         assert json.loads(err)["error"]["code"] == "invalid_date"
 
+    # Too many days to count, and a count that lands before the year 1.
+    @pytest.mark.parametrize("value", ["-99999999999999d", "-999999d"])
+    def test_a_relative_date_past_the_calendar_is_a_structured_error(self, cli, value):
+        for flag in ("--since", "--until"):
+            code, _, err = cli("list", flag, value)
+            assert code == 1
+            error = json.loads(err)["error"]
+            assert error["code"] == "invalid_date"
+            assert f"invalid {flag} date: '{value}'" in error["message"]
+        # No date to send to --since, so to these it is an id, and nobody's.
+        for flag in ("--after", "--before"):
+            code, _, err = cli("list", flag, value)
+            assert code == 1
+            assert json.loads(err)["error"]["code"] == "unknown_session"
+
     @pytest.mark.parametrize(
         "argv",
         [
