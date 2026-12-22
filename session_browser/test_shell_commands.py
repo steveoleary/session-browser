@@ -383,6 +383,13 @@ class TestScriptPaths:
         ]
         assert list(script_paths("cd && cat x", "/a")) == ["/home/me/x"]
 
+    def test_two_leading_slashes_are_one(self, monkeypatch):
+        assert list(script_paths("ls //b //b//c ///d //", "/a")) == [
+            *("/b", "/b/c", "/d", "/"),
+        ]
+        monkeypatch.setenv("HOME", "/")
+        assert list(script_paths("ls ~/b", "/a")) == ["/b"]
+
     def test_a_relative_word_needs_a_directory(self):
         assert list(script_paths("cat x /b; cd /c; cat y", None)) == [
             *("/b", "/c", "/c/y"),

@@ -174,7 +174,13 @@ class TestWhatDoesNot:
 class TestThePathItself:
     @pytest.mark.parametrize(
         "path",
-        ["~/proj", "$HOME/proj/", "/Users/test/more/../proj", "/USERS/test/PROJ"],
+        [
+            "~/proj",
+            "$HOME/proj/",
+            "/Users/test/more/../proj",
+            "/USERS/test/PROJ",
+            "//Users/test//proj",
+        ],
     )
     def test_ways_to_write_it(self, path):
         assert touches(_bash("ls ~/proj/src"), path)

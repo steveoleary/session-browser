@@ -932,7 +932,12 @@ def resolve_path(word: str, cwd: str | None) -> str | None:
         word = os.path.join(cwd, word)
     # Longer than any system takes: a sentence, or a script that says cd a
     # thousand times over.
-    return os.path.normpath(word) if len(word) <= 4096 else None
+    if len(word) > 4096:
+        return None
+    word = os.path.normpath(word)
+    # normpath keeps two leading slashes, which POSIX lets a system give a
+    # meaning of its own. Neither macOS nor Linux does.
+    return word[1:] if word.startswith("//") else word
 
 
 def script_paths(script: str, cwd: str | None) -> Iterator[str]:
