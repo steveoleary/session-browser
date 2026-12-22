@@ -871,6 +871,27 @@ class TestAround:
         assert code == 1
         assert json.loads(err)["error"]["code"] == "invalid_window"
 
+    def test_an_anchor_at_the_edge_of_the_calendar_is_what_is_blamed(
+        self, cli, sessions
+    ):
+        """No --window was given, so none can have been invalid."""
+        sessions[0].updated_at = "0001-01-01T00:00:00Z"
+        code, _, err = cli("list", "--around", "claude:aaa")
+        assert code == 1
+        message = json.loads(err)["error"]["message"]
+        assert "--window 1d around 0001-01-01T00:00:00+00:00" in message
+
+    @pytest.mark.parametrize("moment", ["2026-06-05T09:30", "2026-06-05 09:30"])
+    def test_until_a_moment_is_not_until_the_end_of_its_day(
+        self, cli, sessions, moment
+    ):
+        for s, clock in zip(sessions, ("09:29", "09:31", "23:00"), strict=True):
+            s.updated_at = f"2026-06-05T{clock}:00Z"
+        _, out, _ = cli("list", "--until", moment)
+        assert _ids(out) == ["claude:aaa"]
+        _, out, _ = cli("list", "--until", "2026-06-05")
+        assert len(_ids(out)) == 3
+
     def test_until_the_last_day_there_is_means_no_end(self, cli):
         """9999-12-31 has no next day for "that whole day" to end at."""
         _, everything, _ = cli("list")

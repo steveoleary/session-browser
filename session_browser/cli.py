@@ -1282,7 +1282,8 @@ def _resolve_bounds(
             lower, upper = ts - half, ts + half
         except OverflowError:
             raise CliError(
-                f"invalid --window: {window!r} (longer than dates go)",
+                f"--window {window or _DEFAULT_WINDOW} around {ts.isoformat()} "
+                "goes past the first or the last date there is",
                 code="invalid_window",
             ) from None
         return _Bounds(lower, upper, leave_out=(anchor,), around=ts)
@@ -1407,12 +1408,14 @@ def _until_bound(value: str) -> tuple[datetime, bool]:
     if named is not None:
         # The whole of that day, to the next local midnight.
         return _local_midnight(named + timedelta(days=1)), True
-    if "T" not in value and _relative_delta(value) is None:
-        try:
-            return until + timedelta(days=1), True
-        except OverflowError:
-            pass  # 9999-12-31, which people write for "no end"
-    return until, False
+    try:
+        # Not "has no T in it": 2026-06-10 09:30 is a moment as well.
+        date.fromisoformat(value)
+        return until + timedelta(days=1), True
+    except ValueError:
+        return until, False
+    except OverflowError:
+        return until, False  # 9999-12-31, which people write for "no end"
 
 
 def _anchor_time(anchor: Session, flag: str) -> datetime:
