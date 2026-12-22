@@ -529,11 +529,12 @@ call ran (for Codex, each one an exec call's JavaScript runs) is split into its
 commands, and there is one record per command whose binary is NAME: two in one
 call are two records with one "entry_index". Arguments, quoted text and heredoc
 bodies never match. Commands inside $(...), loops and bash -c "..." do, and so
-does one behind sudo, env, timeout, xargs, time, nice or nohup, which may be
-NAME themselves, with their own options as written or with none of them:
+does one behind sudo, env, timeout, xargs, time, nice, nohup or wsl, which may
+be NAME themselves, with their own options as written or with none of them:
 "timeout 30 frob" and "timeout frob" both find timeout 30 frob list. A command
 that a loop repeats is one record. Not seen: a command that code assembled, and
-one handed to another program to run (ssh, find -exec).
+one handed to another program to run (ssh, find -exec). PowerShell is read as a
+POSIX shell is, which misses some of what its blocks and assignments run.
 "command" is that command's own source text, clipped as the rest are. It is
 present only with --command, in the envelope as the NAME asked for; text output
 shows it in the input column. --count-by then counts commands by the word after
@@ -3665,11 +3666,14 @@ def _parse_invocation(value: str | None) -> list[str] | None:
     """--command's value as the binary's basename and the words after it."""
     if value is None:
         return None
+    # Here and not at the top, as in _commands_run.
+    from .shell_commands import program
+
     try:
         words = shlex.split(value)
     except ValueError:  # an unbalanced quote
         words = value.split()
-    name = words[0].rpartition("/")[2] if words else ""
+    name = program(words[0]) if words else ""
     if not name:
         raise CliError("--command needs the name of a command", code="invalid_query")
     return [name, *words[1:]]

@@ -236,6 +236,10 @@ class TestWrappers:
             "sudo --chdir x --close-from 3",
             "env --chdir x --unset y",
             "xargs --arg-file x --delimiter y",
+            "wsl",
+            "wsl.exe -e",
+            "wsl -d Distro -u root --",
+            "wsl --distribution Distro --cd / --exec env A=1",
         ],
     )
     def test_the_wrapped_command_is_the_command(self, prefix):
@@ -246,7 +250,18 @@ class TestWrappers:
         assert command.text == f"{prefix} ~/bin/frob list"
 
     @pytest.mark.parametrize(
-        "script", ["env", "command -v frob", "command -V frob", "exec 3<x", "xargs -0"]
+        "script",
+        [
+            "env",
+            "command -v frob",
+            "command -V frob",
+            "exec 3<x",
+            "xargs -0",
+            "wsl -l -v",
+            "wsl --shutdown",
+            "wsl --terminate Distro",
+            "wsl -t Distro",
+        ],
     )
     def test_a_wrapper_that_wraps_nothing_is_itself_the_command(self, script):
         (command,) = split_script(script)
@@ -262,6 +277,10 @@ class TestAfter:
         assert command.after(["frob", "list"]) == ("--all",)
         for other in (["fro"], ["Frob"], ["frob", "lis"], ["list"], ["frob", "--all"]):
             assert command.after(other) is None
+
+    def test_what_ran_inside_wsl(self):
+        script = 'wsl -d Distro -- bash -lc "cd ~/p && frob a"'
+        assert argvs(script)[1:] == [("cd", "~/p"), ("frob", "a")]
 
     def test_a_wrapper_answers_too(self):
         (command,) = split_script("sudo timeout 30 frob x")
@@ -279,6 +298,15 @@ class TestAfter:
         assert command.after(["sudo"])[0] == "timeout"
         assert command.after(["timeout", "3"]) is None
         assert command.after(["30"]) is None
+
+    def test_a_program_answers_without_the_exe_windows_gives_it(self):
+        (command,) = split_script(r'timeout 9 "C:\Program Files\Git\git.EXE" log -3')
+        assert command.name == "git"
+        assert command.after(["git", "log"]) == ("-3",)
+        assert command.after(["git.exe"]) == ("log", "-3")
+        assert command.after(["timeout"]) is not None
+        assert split_script("frob.exe.sh")[0].name == "frob.exe.sh"
+        assert argvs("bash.exe -lc 'frob a'")[1] == ("frob", "a")
 
     def test_gits_global_options_are_looked_past(self):
         (command,) = split_script("git -C /p -c a.b=c --no-pager log -3")

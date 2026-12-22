@@ -35,6 +35,15 @@ from dataclasses import dataclass
 _MAX_DEPTH = 40
 
 
+def program(word: str) -> str:
+    """The name of the program that *word* starts, without its directory, or
+    the ``.exe`` it may have on Windows."""
+    name = word.rpartition("/")[2]
+    if name[-4:].lower() == ".exe":
+        name = name.rpartition("\\")[2][:-4]
+    return name
+
+
 @dataclass(frozen=True, slots=True)
 class ShellCommand:
     """One command a script ran.
@@ -54,7 +63,7 @@ class ShellCommand:
     @property
     def name(self) -> str:
         """The binary's basename."""
-        return self.argv[0].rpartition("/")[2]
+        return program(self.argv[0])
 
     def after(self, invocation: Sequence[str]) -> tuple[str, ...] | None:
         """The words following *invocation* here, or None if it is not what
@@ -68,11 +77,11 @@ class ShellCommand:
         git's global options are looked past, so ``git -C dir log`` answers to
         ``["git", "log"]``.
         """
-        name = invocation[0].rpartition("/")[2]
+        name = program(invocation[0])
         rest = tuple(invocation[1:])
         for at in range(len(self.wrappers) + 1):
             chain = (*self.wrappers[at:], self.argv)
-            if chain[0][0].rpartition("/")[2] != name:
+            if program(chain[0][0]) != name:
                 continue
             bare = (*(wrapper[0] for wrapper in chain[:-1]), *self.argv)[1:]
             written = tuple(word for words in chain for word in words)[1:]
@@ -125,6 +134,28 @@ class _Wrapper:
 
 
 _TIMEOUT = _Wrapper("ks", frozenset(("kill-after", "signal")), positionals=1)
+# Windows's way into Linux: "wsl -d NAME -- bash -lc ...". What manages an
+# installed one (--terminate NAME) wraps nothing.
+_WSL = _Wrapper(
+    "dstu",
+    frozenset(
+        (
+            "cd",
+            "distribution",
+            "distribution-id",
+            "install",
+            "manage",
+            "set-default",
+            "set-default-version",
+            "shell-type",
+            "terminate",
+            "unregister",
+            "user",
+        )
+    ),
+)
+# By name here and not through program(), as _SHELLS is: every command of every
+# script is looked up, and that call was 5% of splitting one.
 _WRAPPERS = {
     "builtin": _Wrapper(),
     "caffeinate": _Wrapper("tw"),
@@ -158,6 +189,8 @@ _WRAPPERS = {
     ),
     "time": _Wrapper("fo", frozenset(("format", "output")), assignments=True),
     "timeout": _TIMEOUT,
+    "wsl": _WSL,
+    "wsl.exe": _WSL,
     "xargs": _Wrapper(
         "adEIJLnPRSs",
         frozenset(
@@ -209,7 +242,7 @@ def _wrapped_at(words: Sequence[str], at: int) -> int:
     return i if i < n else at
 
 
-_SHELLS = frozenset(("bash", "dash", "ksh", "sh", "zsh"))
+_SHELLS = frozenset(("bash", "bash.exe", "dash", "ksh", "sh", "sh.exe", "zsh"))
 # Their options that take the next word.
 _SHELL_VALUED = frozenset(("--init-file", "--rcfile"))
 
