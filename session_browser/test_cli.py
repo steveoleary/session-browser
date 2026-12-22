@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
+import subprocess
+import sys
 from dataclasses import replace
 from datetime import UTC
 from pathlib import Path
@@ -12,6 +15,7 @@ from unittest.mock import patch
 
 import pytest
 
+from session_browser import launch
 from session_browser.cli import run_cli
 from session_browser.discovery import Session
 from session_browser.test_transcript import make_opencode_v2_db
@@ -2288,6 +2292,40 @@ class TestRoleWindowComposition:
 
 
 class TestMainDispatch:
+    @pytest.mark.parametrize(
+        ("argv", "statuses"),
+        [
+            (["list"], {launch.READER_GONE}),
+            # Before Python 3.14 argparse keeps it to itself that its help
+            # could not be written.
+            (["search", "--help"], {launch.READER_GONE, 0}),
+        ],
+    )
+    def test_a_reader_that_leaves_is_no_error(self, argv, statuses, tmp_path):
+        """What ``| head`` does once it has its lines, and at once here: the
+        end of the pipe is gone before the first of them."""
+        home = {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
+        run = subprocess.Popen(
+            [sys.executable, "-m", "session_browser", *argv],
+            cwd=Path(__file__).resolve().parent.parent,
+            env={**os.environ, **home},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        run.stdout.close()
+        with run.stderr:
+            assert run.stderr.read() == b""
+        assert run.wait() in statuses
+
+    def test_any_other_failure_to_write_is_still_said(self, monkeypatch):
+        def full(argv):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr("session_browser.cli.run_cli", full)
+        monkeypatch.setattr("sys.argv", ["session-browser", "list"])
+        with pytest.raises(OSError, match="No space"):
+            launch.main()
+
     def test_bare_invocation_launches_tui(self, monkeypatch):
         from session_browser import app as app_mod
 

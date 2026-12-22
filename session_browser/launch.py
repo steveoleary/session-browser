@@ -10,7 +10,13 @@ for ``session_browser.cli``).
 
 from __future__ import annotations
 
+import errno
+import os
 import sys
+
+# What a shell calls the end of a program whose reader went away: 128 and
+# SIGPIPE's number.
+READER_GONE = 141
 
 
 def set_output() -> None:
@@ -39,12 +45,46 @@ def set_output() -> None:
             reconfigure(encoding="utf-8", newline="\n", errors="backslashreplace")
 
 
+def _run(argv: list[str]) -> int | str | None:
+    """Run a command line. What to exit with.
+
+    ``| head`` stops reading once it has its lines, and writing the rest then
+    fails. That was fourteen lines of traceback after the ten an agent had
+    asked for. Nothing went wrong, so nothing is said.
+    """
+    from .cli import run_cli
+
+    try:
+        try:
+            status = run_cli(argv)
+        except SystemExit as exc:  # argparse, after --help or over a mistake
+            status = exc.code
+        if sys.stdout is not None:
+            sys.stdout.flush()  # here, and not on the way out: too late to catch
+        return status
+    except OSError as exc:
+        if not _reader_is_gone(exc):
+            raise
+    # What is still held would be written once more on the way out.
+    with open(os.devnull, "wb") as nowhere:
+        for stream in (sys.stdout, sys.stderr):
+            os.dup2(nowhere.fileno(), stream.fileno())
+    return READER_GONE
+
+
+def _reader_is_gone(exc: OSError) -> bool:
+    """Whether *exc* is a write to a pipe that nobody reads any more. Windows
+    mostly calls that an invalid argument, as it does a file name it cannot
+    have, but then *exc* has the name."""
+    return isinstance(exc, BrokenPipeError) or (
+        sys.platform == "win32" and exc.errno == errno.EINVAL and exc.filename is None
+    )
+
+
 def main() -> None:
     set_output()
     if len(sys.argv) > 1:
-        from .cli import run_cli
-
-        raise SystemExit(run_cli(sys.argv[1:]))
+        raise SystemExit(_run(sys.argv[1:]))
     from .app import SessionBrowser
 
     SessionBrowser().run()
