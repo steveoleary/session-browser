@@ -148,10 +148,13 @@ where they disagree, `--help` describes the binary you are actually running.
    asked to do and where it got to — in one read. To read one voice, filter by
    role: `--role user`
    is the intent trail, `--role assistant` gives conclusions without tool noise,
-   `--role error` the failed calls. `--role user` is *human speech only*;
-   interrupt markers, task notifications and the auto-written summary at the top
-   of a resumed session are `--role system`, so **when a session was compacted
-   its earliest intent lives there, not in `--role user`**. Batch several
+   `--role error` the failed calls. `--role user` is whoever the transcript says
+   the user was: a person nearly always, but also what a slash command printed,
+   and in a subagent or a handoff the agent that wrote the prompt, so read before
+   you quote one as something they said. Interrupt markers, task notifications
+   and the auto-written summary at the top of a resumed session are
+   `--role system`, so **when a session was compacted its earliest intent lives
+   there, not in `--role user`**. Batch several
    candidates into one call: `get ID1 ID2 ID3 --role user --head 3`.
 6. **Synthesize.** Mention `skipped` sessions and parse warnings when the JSON
    reports them.

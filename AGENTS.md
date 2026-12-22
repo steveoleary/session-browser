@@ -26,7 +26,7 @@ source .venv/bin/activate
 python -m pytest session_browser/ -q -n 6 --dist loadgroup
 ```
 
-The whole suite takes about 45 seconds that way (2,400 tests, 2026-12-22).
+The whole suite takes under a minute that way (2,400 tests, 2026-12-22).
 Without `-n` it runs one test at a time and takes several minutes, past an agent
 harness's default 2-minute command timeout, which kills it with exit 137 and no
 output. `--dist loadgroup` keeps `test_performance.py` on one worker; without it
@@ -76,7 +76,8 @@ about CPython is least reliable — `timeit` it before you reach for a noqa.
 
 ## Windows
 
-It runs natively there, and CI runs the whole suite on Windows on every push.
+It runs natively there, and CI runs the whole suite on Windows for every pull
+request and every push to `main`.
 What that asks of a change made on a Mac:
 
 - **Name the encoding wherever text is opened**, read, written or piped:
@@ -93,8 +94,8 @@ What that asks of a change made on a Mac:
   are Windows' own and not enforced there: how often ripgrep is started, since a
   command line is an eighth as long, and the loop opcode budgets.
 
-`scripts/` and the git hooks are the exception. They are for macOS and Linux,
-and their tests are skipped on Windows.
+The shell scripts in `scripts/` and the git hooks are the exception. They are for
+macOS and Linux, and their tests are skipped on Windows.
 
 ## Performance is a gate, not a trade-off
 

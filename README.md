@@ -187,8 +187,8 @@ session-browser calls --command 'git push' --since -1w --format text
 # Which git subcommands get used, and how often
 session-browser calls --command git --count-by
 
-# Everything you typed today, in every project, oldest first
-session-browser messages --since today --no-subagents --sort oldest
+# What you asked for today, in every project, oldest first
+session-browser messages --since today --no-subagents --no-commands --sort oldest
 
 # Summarise projects, providers, activity, and working directories
 session-browser stats --here
