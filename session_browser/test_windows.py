@@ -924,6 +924,24 @@ class TestPathsOnWindows:
     def test_spellings_of_one_directory_are_equal(self, windows_paths, one, other):
         assert paths.fold(one) == paths.fold(other)
 
+    @pytest.mark.parametrize(
+        ("spelled", "listed"),
+        [
+            ("C:/Users/test/Proj", r"C:\Users\test\Proj"),
+            (r"c:\Users\test\Proj", r"C:\Users\test\Proj"),
+            (r"\\?\C:\Users\test\Proj", r"C:\Users\test\Proj"),
+            ("//wsl.localhost/distro/home/x", r"\\wsl.localhost\distro\home\x"),
+            ("/home/x/proj", "/home/x/proj"),
+            ("", ""),
+        ],
+    )
+    def test_a_directory_is_listed_in_one_spelling(
+        self, windows_paths, monkeypatch, spelled, listed
+    ):
+        scanners = {"pi": lambda: [_run_in(spelled)]}
+        monkeypatch.setattr(discovery, "ALL_SCANNERS", scanners)
+        assert [s.cwd for s in discovery.discover_all()] == [listed]
+
     def test_a_directory_is_under_another(self, windows_paths):
         proj = paths.under(r"C:\Users\test\proj")
         assert proj("c:/users/test/proj/src")
@@ -936,7 +954,7 @@ class TestPathsOnWindows:
         ("path", "shown"),
         [
             (r"C:\Users\test\proj", r"~\proj"),
-            ("c:/users/test/proj", "~/proj"),
+            ("c:/users/test/proj", r"~\proj"),
             (r"\\?\C:\Users\test\proj", r"~\proj"),
             (r"C:\Users\test", "~"),
             (r"C:\Users\tester", r"C:\Users\tester"),

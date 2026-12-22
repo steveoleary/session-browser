@@ -3,8 +3,9 @@
 Every path here is one a transcript recorded, often of a directory long
 gone, so nothing asks the disk about it. On macOS and Linux a path is its own
 spelling and these functions compare strings. Windows takes either slash and
-any case for one directory, so there two paths are compared folded, and shown
-as they were written.
+any case for one directory, so there two paths are compared folded. A session's
+directory is also put in one spelling, ``plain``, when it is discovered: rows
+are grouped by it, and the agents do not agree on how to write one.
 """
 
 from __future__ import annotations
@@ -22,12 +23,22 @@ _VERBATIM = "\\\\?\\"
 
 
 def plain(path: str) -> str:
-    """*path* without the ``\\\\?\\`` that says to take it verbatim, which
-    PowerShell and cmd do not ``cd`` to."""
-    if not path.startswith(_VERBATIM) or flavour.sep == "/":
+    """*path* as Windows writes it itself.
+
+    With backslashes, where OpenCode records "/"; with the drive in capitals;
+    and without the ``\\\\?\\`` that says to take a path verbatim, which
+    PowerShell and cmd do not ``cd`` to. A path that is not a Windows one, from
+    a session run in WSL, is left as it is.
+    """
+    if flavour.sep == "/":
         return path
-    rest = path[len(_VERBATIM) :]
-    return "\\\\" + rest[4:] if rest[:4].upper() == "UNC\\" else rest
+    if path.startswith(_VERBATIM):
+        path = path[len(_VERBATIM) :]
+        if path[:4].upper() == "UNC\\":
+            path = "\\\\" + path[4:]
+    if path[1:3] in (":/", ":\\"):
+        return path[0].upper() + path[1:].replace("/", "\\")
+    return path.replace("/", "\\") if path.startswith("//") else path
 
 
 def fold(path: str) -> str:
