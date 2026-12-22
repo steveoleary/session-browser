@@ -50,7 +50,6 @@ goes further, since a Pi process rarely names the session it holds.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -66,6 +65,7 @@ from . import compressed, entry_cache, live
 from .discovery import (
     OPENCODE_V2,
     Session,
+    _claude_live_session_ids,
     _opencode_db_path,
     _readonly_uri,
     claude_root_session,
@@ -171,7 +171,7 @@ def _plan_claude(session: Session, subagents: int) -> DeletePlan:
         or transcript.parent.parent != claude_home / "projects"
     ):
         raise DeleteRefused(f"Unexpected transcript location: {transcript}")
-    if _claude_session_running(claude_home, session.id):
+    if session.id in _claude_live_session_ids():
         raise DeleteRefused("This session is still running; exit it first")
     aux = [
         transcript.parent / session.id,
@@ -187,35 +187,6 @@ def _plan_claude(session: Session, subagents: int) -> DeletePlan:
         removes.append(Removal("session dir", str(aux[0]), "subagents, tool output"))
     removes += [Removal("state", str(p)) for p in aux[1:] if p in paths]
     return DeletePlan(session, paths, (), subagents, tuple(removes))
-
-
-def _claude_session_running(claude_home: Path, session_id: str) -> bool:
-    """Whether a live ``claude`` process has this session open.
-
-    Each running Claude Code writes ``sessions/<pid>.json`` naming its
-    session; a file whose process is gone is a leftover, not a live session.
-    """
-    for marker in (claude_home / "sessions").glob("*.json"):
-        try:
-            info = json.loads(marker.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(info, dict) or info.get("sessionId") != session_id:
-            continue
-        pid = info.get("pid")
-        if isinstance(pid, int) and _pid_alive(pid):
-            return True
-    return False
-
-
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
 
 
 # ---------------------------------------------------------------------------

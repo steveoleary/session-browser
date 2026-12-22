@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import sqlite3
+import sys
 from collections import deque
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -310,17 +311,12 @@ def _claude_live_session_ids() -> set[str]:
             pid, sid = record.get("pid"), record.get("sessionId")
         except (OSError, ValueError, AttributeError):
             continue
-        if not isinstance(pid, int) or not isinstance(sid, str) or pid <= 0:
+        if not isinstance(pid, int) or not isinstance(sid, str):
             continue
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            continue
-        except PermissionError:
-            pass  # running, under another user
-        except OSError:
-            continue
-        live.add(sid)
+        # startedAt, in milliseconds, is on every one of these here.
+        started = record.get("startedAt")
+        if pid_running(pid, started / 1000 if type(started) is int else None):
+            live.add(sid)
     return live
 
 
@@ -2071,21 +2067,41 @@ def _grok_live_session_ids() -> set[str] | None:
         if not isinstance(row, dict):
             continue
         sid, pid = row.get("session_id"), row.get("pid")
-        if isinstance(sid, str) and isinstance(pid, int) and _pid_running(pid):
+        if isinstance(sid, str) and isinstance(pid, int) and pid_running(pid):
             live.add(sid)
     return live
 
 
-def _pid_running(pid: int) -> bool:
+def pid_running(pid: int, begun_by: float | None = None) -> bool:
+    """Whether a process numbered *pid* is running.
+
+    *begun_by*, in epoch seconds, is when the pid was written down, for the
+    one platform that hands a number out again soon enough for it to matter;
+    see ``windows.pid_running``.
+
+    Signal 0 is the POSIX way to ask, and only there. On Windows 0 is
+    CTRL_C_EVENT, so the same call sends Ctrl-C to the processes on this
+    console, which can stop them, and says nothing about *pid*.
+    """
     if pid <= 0:
         return False
+    if sys.platform == "win32":
+        try:
+            from . import windows
+
+            return windows.pid_running(pid, begun_by)
+        except Exception as exc:
+            # Which sessions are live is a mark on a list. Not being able to
+            # say must not cost discovery the list.
+            log.debug("could not ask Windows about process %s: %s", pid, exc)
+            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         return True  # running, under another user
-    except OSError:
+    except (OSError, OverflowError):
         return False
     return True
 

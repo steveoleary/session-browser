@@ -10,16 +10,19 @@ job.
 from __future__ import annotations
 
 import ast
+import ctypes
 import io
 import json
 import os
 import subprocess
 import sys
+import time
+from functools import lru_cache
 from pathlib import Path
 
 import pytest
 
-from session_browser import launch
+from session_browser import discovery, launch, windows
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -263,3 +266,165 @@ def test_output_is_left_alone_everywhere_else(monkeypatch):
     monkeypatch.setattr(sys, "stdout", stream)
     launch.utf8_output()
     assert (stream.encoding, stream.errors) == ("ascii", "strict")
+
+
+# -- Processes ----------------------------------------------------------------
+
+
+class _Call:
+    """One function of a fake DLL: argtypes and restype can be declared on it,
+    as ctypes needs, and calling it runs *answer*."""
+
+    def __init__(self, answer):
+        self._answer = answer
+        self.calls = []
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        return self._answer(*args)
+
+
+_LOADERS = ("_kernel32",)
+
+
+class FakeWindows:
+    """The Win32 calls ``windows`` makes, over a table of made-up processes.
+
+    What a real DLL checks is that the declarations are right, which only
+    Windows can say. What this checks is what is made of each answer.
+    """
+
+    def __init__(self, monkeypatch, processes=()):
+        self.processes = {p["pid"]: p for p in processes}
+        self.error = 0
+        self.open_handles = set()
+        self.dlls = {}
+        # Loaded once per process, so each fake gets a loader of its own.
+        for name in _LOADERS:
+            loader = getattr(windows, name).__wrapped__
+            monkeypatch.setattr(windows, name, lru_cache(maxsize=1)(loader))
+        monkeypatch.setattr(ctypes, "WinDLL", self._load, raising=False)
+        monkeypatch.setattr(ctypes, "get_last_error", lambda: self.error, raising=False)
+        monkeypatch.setattr(
+            ctypes, "WinError", lambda code=0: OSError(code, "faked"), raising=False
+        )
+
+    def _load(self, name, use_last_error=False):
+        return self.dlls.setdefault(name, _FakeDll(self))
+
+    def open_process(self, access, inherit, pid):
+        process = self.processes.get(pid)
+        if process is None:
+            self.error = 87  # ERROR_INVALID_PARAMETER: no such process
+            return None
+        if process.get("denied"):
+            self.error = 5
+            return None
+        self.open_handles.add(pid)
+        return pid  # the handle is the pid, which is all the fake needs
+
+
+class _FakeDll:
+    def __init__(self, world):
+        def exit_code(handle, out):
+            out._obj.value = world.processes[handle].get("exit", 259)
+            return 1
+
+        def times(handle, created, *rest):
+            ticks = int((world.processes[handle]["started"] + 11644473600) * 10**7)
+            created._obj[0], created._obj[1] = ticks & 0xFFFFFFFF, ticks >> 32
+            return 1
+
+        self._answers = {
+            "OpenProcess": world.open_process,
+            "CloseHandle": lambda handle: world.open_handles.discard(handle) or 1,
+            "GetExitCodeProcess": exit_code,
+            "GetProcessTimes": times,
+        }
+
+    def __getattr__(self, name):
+        call = _Call(self._answers.get(name, lambda *a: pytest.fail(f"called {name}")))
+        setattr(self, name, call)
+        return call
+
+
+class TestPidRunningOnWindows:
+    @pytest.fixture
+    def world(self, monkeypatch):
+        monkeypatch.setattr(discovery.sys, "platform", "win32")
+        # Were the POSIX probe ever reached here, it would be Ctrl-C.
+        monkeypatch.setattr(os, "kill", lambda *a: pytest.fail("os.kill on Windows"))
+        yield (
+            world := FakeWindows(
+                monkeypatch,
+                [
+                    {"pid": 100, "started": 1000.0},
+                    {"pid": 200, "started": 1000.0, "exit": 0},
+                    {"pid": 300, "started": 1000.0, "denied": True},
+                ],
+            )
+        )
+        assert world.open_handles == set()  # each one was closed
+
+    @pytest.mark.parametrize(
+        ("pid", "running"),
+        [
+            (100, True),
+            (200, False),  # exited, and something still holds a handle on it
+            (300, True),  # not ours to open, so there is one
+            (400, False),
+            (0, False),
+            (-1, False),
+            (2**40, False),
+        ],
+    )
+    def test_a_pid_is_running(self, world, pid, running):
+        assert discovery.pid_running(pid) is running
+
+    def test_a_number_given_out_again_is_another_process(self, world):
+        assert discovery.pid_running(100, begun_by=1002.0)
+        assert not discovery.pid_running(100, begun_by=500.0)
+
+    def test_a_marker_left_by_a_crash_does_not_name_the_next_process(
+        self, world, tmp_path, monkeypatch
+    ):
+        registry = tmp_path / ".claude" / "sessions"
+        registry.mkdir(parents=True)
+        for sid, pid, started in (
+            ("live", 100, 1_001_000),
+            ("recycled", 100, 500_000),
+            ("gone", 400, 1_001_000),
+            ("unstamped", 100, None),
+        ):
+            (registry / f"{sid}.json").write_text(
+                json.dumps({"pid": pid, "sessionId": sid, "startedAt": started})
+            )
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        assert discovery._claude_live_session_ids() == {"live", "unstamped"}
+
+
+def test_a_probe_that_cannot_run_costs_no_sessions(tmp_path, monkeypatch):
+    # The Windows branch with no Windows under it: every call it makes fails.
+    registry = tmp_path / ".claude" / "sessions"
+    registry.mkdir(parents=True)
+    (registry / "1.json").write_text(json.dumps({"pid": 1, "sessionId": "aaaa"}))
+    _claude_transcript(tmp_path, "aaaa", _records(("user", "a wombat")))
+    monkeypatch.setattr(discovery.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "WinDLL", None, raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert [(s.id, s.live) for s in discovery.scan_claude()] == [("aaaa", False)]
+
+
+def test_a_pid_is_running_on_this_machine():
+    dead = subprocess.Popen([sys.executable, "-c", ""])
+    dead.wait()
+    assert discovery.pid_running(os.getpid())
+    assert not discovery.pid_running(dead.pid)
+    assert not discovery.pid_running(0)
+    assert not discovery.pid_running(2**40)
+
+
+@windows_only
+def test_a_process_begun_after_the_record_does_not_count():
+    assert discovery.pid_running(os.getpid(), begun_by=time.time())
+    assert not discovery.pid_running(os.getpid(), begun_by=1_000_000_000.0)
