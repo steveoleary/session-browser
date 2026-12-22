@@ -4966,6 +4966,7 @@ class TestCalls:
             ("calls", "cue"),
             ("calls", "cue", "--count-by"),
             ("calls", "--command", "cue"),
+            ("calls", "--session", "tools"),
         ):
             code, out, _ = calls_cli(*argv)
             assert code == 0

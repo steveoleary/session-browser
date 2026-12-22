@@ -35,6 +35,8 @@ from .resume import _filename_part
 from .shell_commands import ShellCommand, call_scripts, split_script
 from .transcript import (
     FILTER_ROLES,
+    EntryMatch,
+    SessionSearchResult,
     Transcript,
     TranscriptEntry,
     TranscriptUnreadable,
@@ -526,6 +528,7 @@ NAME, looking past git's global options: git -C dir log counts as log.
 share a script share them. Codex's exec is the exception: it records a script
 that failed by itself, so that script's commands carry its own output and exit
 code, and the others in the batch are not marked failed by it.
+"session" is present only with --session: the canonical ids it named.
 {subagents}
 """.format(
     subagents=_SUBAGENT_CONTRACT,
@@ -543,6 +546,7 @@ code, and the others in the batch are not marked failed by it.
             (
                 "pattern",
                 "command",
+                "session",
                 "tool",
                 "errors",
                 "filters",
@@ -826,8 +830,8 @@ def build_parser() -> argparse.ArgumentParser:
         "pattern",
         nargs="?",
         help="literal text to find in a call's input, case-insensitive (a "
-        "file name, a flag, a phrase). Optional with --command, where it keeps "
-        "only the commands whose own text contains it",
+        "file name, a flag, a phrase). Optional with --session, and with "
+        "--command, where it keeps only the commands whose own text contains it",
     )
     p_calls.add_argument(
         "--command",
@@ -838,6 +842,16 @@ def build_parser() -> argparse.ArgumentParser:
         "binary's basename must equal NAME, case included: frob finds "
         "~/bin/frob, not frobnicate and not a mention of frob. NAME may "
         "carry the words that must follow it: 'frob list'",
+    )
+    p_calls.add_argument(
+        "--session",
+        action="append",
+        metavar="SESSION",
+        help="only calls in this session, all of them unless PATTERN, "
+        "--command or --tool says which; repeatable, same id forms as `get`: "
+        "provider:id, raw id, or a unique prefix. A named session is read even "
+        "when it is your own live one or the ignore file hides it; the other "
+        "filters still apply",
     )
     _add_filter_args(p_calls)
     p_calls.add_argument(
@@ -2879,15 +2893,29 @@ def cmd_calls(args) -> int:
         raise CliError("empty calls pattern", code="invalid_query")
     invocation = _parse_invocation(args.invocation)
     if pattern is None and invocation is None:
-        raise CliError("calls needs a PATTERN or --command NAME", code="invalid_query")
+        if not args.session:
+            raise CliError(
+                "calls needs a PATTERN, --command NAME or --session SESSION",
+                code="invalid_query",
+            )
+        if args.count_by:
+            raise CliError(
+                "--count-by counts the word after PATTERN or after --command's "
+                "NAME; give one of them",
+                code="invalid_query",
+            )
     if args.clip < 0:
         raise CliError("--clip must be >= 0 (0 disables)", code="invalid_filter")
     warnings: list[str] = []
-    discovered = _discover(args)
-    bounds = _resolve_bounds(discovered, args, warnings)
-    candidates = apply_filters(
-        discovered, args, bounds=bounds, apply_limit=False, warnings=warnings
-    )
+    named: list[Session] = []
+    if args.session:
+        candidates, bounds = _named_sessions(args, named, warnings)
+    else:
+        discovered = _discover(args)
+        bounds = _resolve_bounds(discovered, args, warnings)
+        candidates = apply_filters(
+            discovered, args, bounds=bounds, apply_limit=False, warnings=warnings
+        )
     if args.sort == "oldest":
         _floor = datetime.min.replace(tzinfo=UTC)
         candidates.sort(key=lambda s: _session_time(s) or _floor)
@@ -2897,10 +2925,14 @@ def cmd_calls(args) -> int:
     # command's name is in the input of every call that ran it, so --command
     # searches for that, and PATTERN narrows what it finds.
     phrase = pattern if invocation is None else invocation[0]
-    results = search_sessions(candidates, [phrase], keep_entries=True)
+    queries = [] if phrase is None else [phrase]
+    if queries:
+        results = search_sessions(candidates, queries, keep_entries=True)
+    else:
+        results = [_all_tool_entries(s) for s in candidates]
     if bounds.after_entry is not None:
         # Not trimmed: a call finds its output by position in the whole.
-        _keep_after_entry(results, bounds.after_entry, [phrase])
+        _keep_after_entry(results, bounds.after_entry, queries)
     tool = args.tool.casefold() if args.tool else None
     calls: list[dict] = []
     words: dict[str, int] = {}
@@ -3004,6 +3036,7 @@ def cmd_calls(args) -> int:
     payload: dict = {
         "pattern": pattern,
         **({"command": args.invocation} if invocation is not None else {}),
+        **({"session": [canonical_id(s) for s in named]} if named else {}),
         "tool": args.tool,
         "errors": args.errors,
         "filters": _filters_dict(args),
@@ -3018,6 +3051,55 @@ def cmd_calls(args) -> int:
     else:
         print(json.dumps(payload, indent=2))
     return 0
+
+
+def _named_sessions(
+    args, named: list[Session], warnings: list[str]
+) -> tuple[list[Session], _Bounds]:
+    """The sessions --session names, put in *named*, less any that another
+    filter drops -- which is worth a word, since they were asked for."""
+    if args.around:
+        raise CliError(
+            "--around finds sessions and --session names them; pass one",
+            code="invalid_filter",
+        )
+    # An --after or --before anchor need not be one of them, so it is looked up
+    # among everything discovered and not only what was named.
+    anchors = [ident for ident in (args.after, args.before) if ident]
+    discovered = _discover_for_idents([*args.session, *anchors])
+    for ident in args.session:
+        s = resolve_session(discovered, ident)
+        if all(s is not prev for prev in named):
+            named.append(s)
+    bounds = _resolve_bounds(discovered, args, warnings)
+    kept = apply_filters(
+        named,
+        argparse.Namespace(
+            **{**vars(args), "include_current": True, "no_ignore": True}
+        ),
+        bounds=bounds,
+        apply_limit=False,
+        warnings=warnings,
+    )
+    if dropped := [canonical_id(s) for s in named if all(s is not k for k in kept)]:
+        warnings.append(
+            f"the other filters dropped {', '.join(dropped)}, which --session named"
+        )
+    return kept, bounds
+
+
+def _all_tool_entries(session: Session) -> SessionSearchResult:
+    """What a search that every tool entry matched would return."""
+    try:
+        t = load_transcript(session)
+    except (TranscriptUnreadable, OSError) as exc:
+        return SessionSearchResult(session, unreadable=True, warnings=[str(exc)])
+    matches = [
+        EntryMatch(i, e, []) for i, e in enumerate(t.entries) if e.role == "tool"
+    ]
+    return SessionSearchResult(
+        session, matches=matches, entries=t.entries, warnings=t.warnings
+    )
 
 
 def _parse_invocation(value: str | None) -> list[str] | None:

@@ -226,3 +226,98 @@ class TestCommand:
         payload = cli("--tool", "Read", "frob", "--errors")
         assert payload["pattern"] == "frob"
         assert "command" not in payload
+
+
+class TestSession:
+    def test_every_call_of_a_named_session_without_a_pattern(self, cli):
+        payload = cli("--session", "ses_cl", "--tool", "bash")
+        assert [c["entry_index"] for c in payload["calls"]] == [1, 3, 5, 9]
+        assert payload["session"] == ["claude:ses_claude"]
+        assert payload["pattern"] is None
+        assert "command" not in payload
+        assert payload["calls"][2]["is_error"] is True
+        assert "session" not in cli("frob")
+
+    def test_the_rest_narrows_it(self, cli):
+        assert len(cli("notes", "--session", "ses_claude")["calls"]) == 1
+        assert commands(cli("--command", "frob show", "--session", "ses_codex")) == [
+            "frob show ${id} --all"
+        ]
+        assert commands(cli("--command", "frob show", "--session", "ses_claude")) == []
+        assert [
+            c["exit_code"]
+            for c in cli("--session", "ses_codex", "--command", "ls")["calls"]
+        ] == [3]
+
+    def test_it_repeats_and_names_each_session_once(self, cli):
+        payload = cli(
+            *("--session", "codex:ses_codex", "--session", "ses_cl"),
+            *("--session", "claude:ses_claude"),
+        )
+        assert payload["session"] == ["codex:ses_codex", "claude:ses_claude"]
+        assert {c["id"] for c in payload["calls"]} == set(payload["session"])
+
+    def test_your_own_session_is_read_when_named(self, cli, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "ses_claude")
+        assert commands(cli("--command", "FROB")) == []
+        payload = cli("--command", "FROB", "--session", "ses_claude")
+        assert commands(payload) == ["FROB list"]
+        assert payload["warnings"] == []
+        assert payload["filters"]["include_current"] is False
+
+    def test_an_ignored_session_is_read_when_named(self, cli, monkeypatch, tmp_path):
+        (tmp_path / "session-browser").mkdir()
+        (tmp_path / "session-browser" / "ignore").write_text("/p\n")
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+        assert cli("frob")["calls"] == []
+        assert len(cli("--session", "ses_claude")["calls"]) == 5
+
+    def test_a_filter_that_drops_a_named_session_says_so(self, cli):
+        payload = cli("--session", "ses_claude", "--provider", "codex")
+        assert payload["calls"] == []
+        assert payload["session"] == ["claude:ses_claude"]
+        assert "dropped claude:ses_claude" in payload["warnings"][0]
+
+    def test_from_one_of_its_entries_on(self, cli, tmp_path):
+        path = tmp_path / "a.jsonl"
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for minute, record in enumerate(records):
+            record["timestamp"] = f"2026-06-05T09:{minute:02}:00Z"
+        _jsonl(path, records)
+        payload = cli("--session", "ses_claude", "--after", "ses_claude:5")
+        # Entry 5's own output, entry 6, is no call; the next calls keep theirs.
+        assert [(c["entry_index"], c["result_index"]) for c in payload["calls"]] == [
+            (7, 8),
+            (9, 10),
+        ]
+        assert payload["warnings"] == []
+        after = ("--after", "claude:ses_claude:5")
+        assert commands(cli("--command", "frob", *after, "--session", "ses_cl")) == []
+        assert len(commands(cli("--command", "git", *after))) == 3
+
+    def test_an_anchor_need_not_be_a_session_it_names(self, cli):
+        named = ("--session", "claude:ses_claude")
+        assert len(cli(*named, "--after", "codex:ses_codex")["calls"]) == 5
+        payload = cli(*named, "--before", "codex:ses_codex")
+        assert payload["calls"] == []
+        assert "dropped claude:ses_claude" in payload["warnings"][0]
+
+    def test_an_unreadable_session_is_reported(self, cli, tmp_path):
+        (tmp_path / "a.jsonl").unlink()
+        payload = cli("--session", "ses_claude")
+        assert payload["calls"] == []
+        assert [s["id"] for s in payload["skipped"]] == ["claude:ses_claude"]
+
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            ((), "invalid_query"),
+            (("--tool", "Bash"), "invalid_query"),
+            (("--session", "ses_claude", "--count-by"), "invalid_query"),
+            (("--session", "ses_claude", "--around", "ses_codex"), "invalid_filter"),
+            (("--session", "ses_"), "ambiguous_session"),
+            (("--session", "nowhere"), "unknown_session"),
+        ],
+    )
+    def test_what_is_refused(self, cli, argv, expected):
+        assert cli(*argv, code=1)["code"] == expected
