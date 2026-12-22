@@ -1814,6 +1814,7 @@ def _process_ctx():
     because the server is already up.  Forking from the *search* process
     instead would be unsafe -- it holds a thread pool, and fork with threads is
     undefined on macOS -- which is exactly the hazard the forkserver removes.
+    Windows has only ``spawn``.
     """
     global _PROC_CTX, _PROC_CTX_TRIED
     with _PROC_CTX_LOCK:
@@ -1845,9 +1846,10 @@ def prepare_worker_processes() -> None:
     the words wave for "codex pane review" took 17.8 s in the app and 4.6 s
     standalone over the same 1,883 sessions (2026-11-14). An app calls this
     before it runs; once started, the tracker serves the whole process.
-    About a millisecond, and a no-op where no pool could be used anyway.
+    About a millisecond, and a no-op where no pool could be used anyway, and
+    on Windows, which has no tracker.
     """
-    if not _process_pool_usable():
+    if sys.platform == "win32" or not _process_pool_usable():
         return
     try:
         from multiprocessing import resource_tracker
@@ -1864,7 +1866,7 @@ def _process_pool_usable() -> bool:
     Every worker re-runs the parent's ``__main__`` before it can unpickle
     anything (``spawn._main`` -> ``prepare`` -> ``_fixup_main_from_path``).
     Choosing forkserver does not avoid this -- its forks go through the same
-    path, which was measured, not assumed. That leaves four cases:
+    path, which was measured, not assumed. That leaves five cases:
 
     * ``__main__`` is not a readable file (a ``-c`` snippet, a piped script, a
       REPL). Every worker dies with FileNotFoundError and the pool breaks. The
@@ -1876,6 +1878,10 @@ def _process_pool_usable() -> bool:
       ``.__main__``, so the child never re-executes it.
     * A console script. Safe: the generated wrapper carries the standard
       ``if __name__ == "__main__"`` guard.
+    * A console script on Windows. Safe, though ``__main__`` is no file: the
+      ``session-browser.exe`` an installer writes has the script in a zip on
+      its end, and Python runs that by the module name ``__main__``, which
+      ``_fixup_main_from_name`` returns early for too.
     * An embedder whose ``__main__`` is a real file with no such guard. Its
       module body runs once per worker. That is the documented contract for
       every library that uses multiprocessing and cannot be detected from
@@ -1885,7 +1891,10 @@ def _process_pool_usable() -> bool:
         return False  # never nest pools inside a worker
     if _process_ctx() is None:
         return False
-    main_file = getattr(sys.modules.get("__main__"), "__file__", None)
+    main = sys.modules.get("__main__")
+    if getattr(getattr(main, "__spec__", None), "name", None) == "__main__":
+        return True
+    main_file = getattr(main, "__file__", None)
     try:
         return bool(main_file) and os.path.isfile(main_file)
     except (OSError, ValueError):

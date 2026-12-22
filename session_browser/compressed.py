@@ -207,7 +207,15 @@ def _decompress(path: Path, target: Path) -> None:
     try:
         with os.fdopen(fd, "wb") as out, zstd.open(path, "rb") as src:
             shutil.copyfileobj(src, out, 1 << 20)
-        os.replace(tmp, target)
+        try:
+            os.replace(tmp, target)
+        except PermissionError:
+            # Windows replaces no file that is open. If this one is there, it
+            # is this copy, made by another process and being read: its name
+            # carries the rollout's size and mtime.
+            if not target.exists():
+                raise
+            os.unlink(tmp)
     except BaseException as exc:
         with contextlib.suppress(OSError):
             os.unlink(tmp)

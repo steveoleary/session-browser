@@ -392,9 +392,13 @@ def _drop_other_versions(ref: Ref) -> None:
         ]
     except OSError:
         return
-    for path in stale:
-        with contextlib.suppress(OSError):
+    # The index of each last, for the reason sweep() gives.
+    stale.sort(key=lambda path: path.endswith(INDEX_SUFFIX))
+    try:
+        for path in stale:
             os.unlink(path)
+    except OSError as exc:
+        log.debug("could not remove an earlier parse of %s: %s", ref.source, exc)
 
 
 def sweep() -> int:
@@ -406,6 +410,10 @@ def sweep() -> int:
     than being told which session went covers a parent's subagents and
     whatever a provider removed along with it. One line read per cached
     session -- about 50 ms for 2,574 of them.
+
+    The index goes last, and only once the text has. Windows deletes no file
+    another process is reading, and text left without the index that names
+    its source would never be found again.
     """
     removed = 0
     for path in sorted(listing()):
@@ -419,9 +427,12 @@ def sweep() -> int:
         if source is not None and os.path.exists(source):
             continue
         base = path[: -len(INDEX_SUFFIX)]
-        for doomed in (path, base + TEXT_SUFFIX, base + FOLD_SUFFIX):
-            with contextlib.suppress(OSError):
-                os.unlink(doomed)
+        try:
+            for doomed in (base + TEXT_SUFFIX, base + FOLD_SUFFIX, path):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(doomed)
+        except OSError:
+            continue  # the next sweep will find it
         removed += 1
     return removed
 

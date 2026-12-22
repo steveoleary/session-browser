@@ -217,7 +217,7 @@ def _plan_codex(session: Session, subagents: int) -> DeletePlan:
 
 
 def _run_provider_delete(plan: DeletePlan) -> str:
-    tool = f"{Path(plan.command[0]).name} {plan.command[1]}"
+    tool = f"{Path(plan.command[0]).stem} {plan.command[1]}"
     try:
         done = subprocess.run(
             plan.command,

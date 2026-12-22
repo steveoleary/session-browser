@@ -19,7 +19,9 @@ import re
 import sqlite3
 import subprocess
 import sys
+import textwrap
 import time
+import zipfile
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -32,10 +34,12 @@ from rich.console import Console
 from session_browser import (
     app,
     cli,
+    compressed,
     config,
     deletion,
     demo,
     discovery,
+    entry_cache,
     launch,
     live,
     paths,
@@ -1001,3 +1005,121 @@ def test_a_brief_in_a_scratchpad_names_who_wrote_it(path):
     path = path.format(writer)
     entry = transcript.TranscriptEntry(role="user", text=f"Read {path}, please.")
     assert cli._briefed_by(_run_in("", "other"), [entry]) == (writer, path)
+
+
+# -- Files in use, and worker processes ---------------------------------------
+
+
+def _held(real, held):
+    """*real*, refusing as Windows does to touch a file that is open."""
+
+    def call(path, *args):
+        if any(os.fspath(p).endswith(held) for p in (path, *args)):
+            raise PermissionError(13, "used by another process")
+        return real(path, *args)
+
+    return call
+
+
+class TestFilesInUse:
+    @pytest.fixture(autouse=True)
+    def cache(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+        monkeypatch.delenv("SESSION_BROWSER_CACHE", raising=False)
+
+    def _cached(self, tmp_path):
+        f = _claude_transcript(tmp_path, "aaaa", _records(("user", "a wombat")))
+        s = Session(id="aaaa", provider="claude", content_path=str(f))
+        (found,) = transcript.search_sessions([s], "wombat")
+        assert found.match_count == 1
+        return f, s
+
+    def test_a_deleted_sessions_text_is_not_lost_track_of(self, tmp_path, monkeypatch):
+        f, _ = self._cached(tmp_path)
+        f.unlink()
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "unlink", _held(os.unlink, entry_cache.TEXT_SUFFIX))
+            assert entry_cache.sweep() == 0
+        assert entry_cache.sweep() == 1
+        assert entry_cache.listing() == set()
+
+    def test_an_earlier_parse_in_use_is_not_lost_track_of(self, tmp_path, monkeypatch):
+        f, s = self._cached(tmp_path)
+        with f.open("ab") as fh:
+            fh.write(_records(("user", "another wombat"))[0] + b"\n")
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "unlink", _held(os.unlink, entry_cache.TEXT_SUFFIX))
+            (found,) = transcript.search_sessions([s], "wombat")
+        assert found.match_count == 2
+        f.unlink()
+        entry_cache.sweep()
+        assert entry_cache.listing() == set()
+
+    def test_a_file_that_cannot_be_replaced_is_a_miss(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(os, "replace", _held(os.replace, ""))
+        _, s = self._cached(tmp_path)
+        (found,) = transcript.search_sessions([s], "wombat")
+        assert found.match_count == 1
+        left = [p for p in (tmp_path / "cache").rglob("*") if p.is_file()]
+        assert [p for p in left if p.name.startswith(".partial-")] == []
+
+    def test_a_copy_another_process_made_and_is_reading_is_used(
+        self, tmp_path, monkeypatch
+    ):
+        rollout = tmp_path / "rollout-a.jsonl.zst"
+        rollout.write_bytes(compressed.zstd.compress(b"{}\n"))
+        target = compressed.readable(rollout)
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "replace", _held(os.replace, ""))
+            compressed._decompress(rollout, target)
+            assert os.listdir(target.parent) == [target.name]
+            target.unlink()
+            with pytest.raises(OSError, match="another process"):
+                compressed._decompress(rollout, target)
+        assert os.listdir(target.parent) == []
+
+
+def test_a_console_script_in_a_zip_may_start_workers(tmp_path):
+    """What an installer writes on Windows: a script in a zip on the end of an
+    .exe, which Python runs as the module ``__main__``."""
+    script = tmp_path / "session-browser.exe"
+    with zipfile.ZipFile(script, "w") as z:
+        z.writestr(
+            "__main__.py",
+            textwrap.dedent(
+                """
+                import multiprocessing
+                import sys
+
+                sys.path[:0] = sys.argv[1:]
+                from session_browser import transcript
+
+                # No guard, so that a worker which ran this again would say so.
+                print("ran")
+                transcript._PROC_CTX = multiprocessing.get_context("spawn")
+                transcript._PROC_CTX_TRIED = True
+                print(transcript._map_in_processes(len, [(1, "ab"), (2, "abc")], None))
+                """
+            ),
+        )
+    done = subprocess.run(
+        [sys.executable, str(script), str(ROOT)],
+        capture_output=True,
+        check=False,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split("\n") in (
+        ["ran", "{1: 2, 2: 3}", ""],
+        ["ran", "{2: 3, 1: 2}", ""],
+    )
+    assert done.stderr == ""
+
+
+def test_no_resource_tracker_is_asked_for_on_windows(monkeypatch):
+    monkeypatch.setattr(transcript.sys, "platform", "win32")
+    monkeypatch.setattr(
+        transcript, "_process_pool_usable", lambda: pytest.fail("asked for a tracker")
+    )
+    transcript.prepare_worker_processes()
