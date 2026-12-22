@@ -140,6 +140,152 @@ def test_a_line_that_is_not_utf8_costs_neither_the_session_nor_the_line(
     assert payload["warnings"] == ["line 2: invalid UTF-8, read around"]
 
 
+def _json_lines(*records: dict) -> bytes:
+    return b"".join(json.dumps(r).encode() + b"\n" for r in records)
+
+
+def _codex_files(home: Path) -> dict[Path, bytes]:
+    turns = (("user", "input_text", "a HEAD"), ("assistant", "output_text", "a LATER"))
+    return {
+        home / ".codex/sessions/2026/12/01/rollout-a.jsonl": _json_lines(
+            {
+                "type": "session_meta",
+                "payload": {"id": "s-1", "cwd": "/Users/test/proj", "note": "META"},
+            },
+            *(
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "message",
+                        "role": role,
+                        "content": [{"type": kind, "text": text}],
+                    },
+                }
+                for role, kind, text in turns
+            ),
+        )
+    }
+
+
+def _pi_files(home: Path) -> dict[Path, bytes]:
+    folder = home / ".pi/agent/sessions/--Users-test-proj--"
+    turns = (("user", "a HEAD"), ("assistant", "a LATER"))
+    return {
+        folder / "2026-12-01T10-00-00-000Z_s-1.jsonl": _json_lines(
+            {"type": "session", "id": "s-1", "cwd": "/Users/test/proj", "note": "META"},
+            *(
+                {
+                    "type": "message",
+                    "message": {
+                        "role": role,
+                        "content": [{"type": "text", "text": text}],
+                    },
+                }
+                for role, text in turns
+            ),
+        )
+    }
+
+
+def _grok_files(home: Path) -> dict[Path, bytes]:
+    folder = home / ".grok/sessions/a-name-too-long-to-be-the-path"
+    turns = (("user_message_chunk", "a HEAD"), ("agent_message_chunk", "a LATER"))
+    return {
+        folder / ".cwd": b"/Users/test/proj FOLDER",
+        folder / "s-1/summary.json": json.dumps(
+            {"info": {"id": "s-1"}, "note": "META"}
+        ).encode(),
+        folder / "s-1/updates.jsonl": _json_lines(
+            *(
+                {
+                    "timestamp": 1794514892,
+                    "params": {
+                        "update": {
+                            "sessionUpdate": kind,
+                            "content": {"type": "text", "text": text},
+                        }
+                    },
+                }
+                for kind, text in turns
+            )
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    ("provider", "files", "where"),
+    [
+        (provider, files, where)
+        for provider, files, places in (
+            ("codex", _codex_files, ("META", "HEAD", "LATER")),
+            ("pi", _pi_files, ("META", "HEAD", "LATER")),
+            ("grok", _grok_files, ("FOLDER", "META", "HEAD", "LATER")),
+        )
+        for where in places
+    ],
+)
+def test_a_damaged_byte_costs_no_provider_its_session(
+    tmp_path, monkeypatch, provider, files, where
+):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    for path, content in files(tmp_path).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content.replace(where.encode(), b"\xff wombat"))
+    (found,) = discovery.discover_all([provider])
+    assert found.id == "s-1"
+    assert found.cwd.startswith("/Users/test/proj")
+    texts = {"HEAD": "a HEAD", "LATER": "a LATER"}
+    if where in texts:
+        texts[where] = "a \ufffd wombat"
+    assert found.summary == texts["HEAD"]
+    read = transcript.load_transcript(found)
+    assert [e.text for e in read.entries] == [*texts.values()]
+
+
+@pytest.mark.parametrize("cache", ["1", "0"])
+def test_a_damaged_byte_beside_a_transcript_costs_nothing(tmp_path, monkeypatch, cache):
+    """The registries of what is open, and a subagent's label: read for a mark
+    on a list, so a bad byte in one must never cost the list."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("SESSION_BROWSER_CACHE", cache)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    main = _claude_transcript(tmp_path, "aaaa", _records(("user", "a wombat")))
+    child = main.with_name("aaaa") / "subagents" / "agent-1.jsonl"
+    child.parent.mkdir(parents=True)
+    child.write_bytes(_records(("user", "dig"))[0] + b"\n")
+    child.with_name("agent-1.meta.json").write_bytes(
+        b'{"agentType": "digger", "note": "\xff"}'
+    )
+    here = os.getpid()
+    registry = tmp_path / ".claude" / "sessions" / "1.json"
+    registry.parent.mkdir()
+    registry.write_bytes(b'{"pid": %d, "sessionId": "aaaa", "x": "\xff"}' % here)
+    grok = tmp_path / ".grok" / "active_sessions.json"
+    grok.parent.mkdir()
+    grok.write_bytes(b'[{"pid": %d, "session_id": "g", "x": "\xff"}]' % here)
+
+    found = {s.subagent_kind: s for s in discovery.scan_claude()}
+    assert set(found) == {"", "digger"}
+    assert found[""].live is True
+    assert discovery._grok_live_session_ids() == {"g"}
+
+
+def test_half_an_emoji_does_not_fail_a_file_being_written(tmp_path):
+    # JSON can spell one half of a surrogate pair, and UTF-8 cannot.
+    text = "half \ud83d of it\r\nnext"
+    record = {"type": "user", "message": {"role": "user", "content": text}}
+    home = tmp_path / "home"
+    _claude_transcript(home, "aaaa", [json.dumps(record).encode()])
+    out = tmp_path / "out.md"
+    done = _run(home, "get", "aaaa", "--output", str(out))
+    assert done.returncode == 0, done.stderr
+    session = SimpleNamespace(provider="claude", id="aaaa")
+    export = resume.export_chat_to_file(session, text, output_dir=tmp_path)
+    for written in (out.read_bytes(), export.read_bytes()):
+        assert b"half \\ud83d of it\r\nnext" in written
+        assert b"\r\r\n" not in written
+
+
 def _unnamed_encodings(source: str) -> list[int]:
     """Lines of *source* that open text without saying in what encoding."""
     found = []
@@ -1041,6 +1187,21 @@ class TestPathsOnWindows:
             for path in ("/Users/test/R-1.jsonl", "/users/TEST/r-1.jsonl")
         }
         assert len(same) == 1
+
+    def test_a_directory_is_recorded_without_rusts_prefix(
+        self, windows_paths, monkeypatch
+    ):
+        found = [
+            _run_in("\\\\?\\C:\\work\\proj", "a"),
+            _run_in("\\\\?\\UNC\\srv\\home", "b"),
+            _run_in("C:\\work\\proj", "c"),
+        ]
+        monkeypatch.setattr(discovery, "ALL_SCANNERS", {"codex": lambda: found})
+        assert {s.id: s.cwd for s in discovery.discover_all()} == {
+            "a": "C:\\work\\proj",
+            "b": "\\\\srv\\home",
+            "c": "C:\\work\\proj",
+        }
 
     def _filter(self, sessions, *argv):
         args = cli.build_parser().parse_args(["list", "--no-ignore", *argv])
