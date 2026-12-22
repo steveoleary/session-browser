@@ -39,6 +39,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -69,6 +70,18 @@ _PLACED_BY_FOLDER = frozenset({"opencode", "pi"})
 _START_SLACK = 2.0
 
 
+# A program's file can keep the name of what it was built for: Homebrew and
+# WinGet install codex-aarch64-apple-darwin and codex-x86_64-pc-windows-msvc.exe
+# and only link "codex" to it, and a process table gives the file's own name.
+# Linux cuts that name at 15 characters.
+_BUILT_FOR = re.compile(r"-(?:x86_64|aarch64)(?:-.*)?\Z")
+
+
+def bare_name(program: str) -> str:
+    """*program*, a file's name, less the platform it was built for."""
+    return _BUILT_FOR.sub("", program)
+
+
 @dataclass(frozen=True)
 class AgentProcess:
     pid: int
@@ -86,6 +99,7 @@ def _program(argv: list[str]) -> str:
     name = os.path.basename(argv[0])
     if name in _INTERPRETERS and len(argv) > 1:
         name = os.path.basename(argv[1])
+    name = bare_name(name)
     return name if name in _AGENTS else ""
 
 
@@ -173,7 +187,7 @@ def _darwin_processes() -> list[tuple[int, list[str]]]:
         pid = pids[i]
         if pid <= 0 or libc.proc_name(pid, name, len(name)) <= 0:
             continue
-        if name.value.decode(errors="replace") not in _CANDIDATE_NAMES:
+        if bare_name(name.value.decode(errors="replace")) not in _CANDIDATE_NAMES:
             continue
         argv = _darwin_argv(ctypes, libc, pid)
         if argv:
@@ -213,7 +227,7 @@ def _linux_processes() -> list[tuple[int, list[str]]]:
         try:
             with open(f"/proc/{entry.name}/comm", "rb") as fh:
                 name = fh.read().strip().decode(errors="replace")
-            if name not in _CANDIDATE_NAMES:
+            if bare_name(name) not in _CANDIDATE_NAMES:
                 continue
             with open(f"/proc/{entry.name}/cmdline", "rb") as fh:
                 raw = fh.read()

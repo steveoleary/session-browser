@@ -805,6 +805,17 @@ class TestLiveOnWindows:
         # cx-2 may be open in a codex all the same. None says so.
         assert [s.live for s in sessions] == [True, None]
 
+    def test_a_codex_that_winget_installed_is_a_codex(self, world):
+        exe = "codex-x86_64-pc-windows-msvc.exe"
+        self._add(world, 8, exe, "codex resume cx-1")
+        self._add(world, 12, "codex-command-runner.exe", "x resume cx-2")
+        sessions = [self._session("cx-1"), self._session("p", "pi")]
+        fill_live(sessions)
+        assert [s.live for s in sessions] == [True, False]
+        del world.processes[8]
+        fill_live(sessions)
+        assert [s.live for s in sessions] == [False, False]
+
     def test_a_codex_session_is_live_when_a_codex_has_its_rollout_open(self, world):
         # Codex runs its sessions in a daemon, whose arguments name none.
         self._add(world, 8, "codex.exe", "codex.exe app-server --listen unix://")

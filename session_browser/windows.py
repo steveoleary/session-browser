@@ -283,11 +283,14 @@ def processes(wanted: Collection[str]) -> list[tuple[int, list[str]]]:
 
 def program_name(path: str) -> str:
     """The bare name a program is known by: its file's, lowercased, less the
-    extension a program has on Windows and nowhere else."""
+    extension a program has on Windows and nowhere else, and less the platform
+    it was built for."""
+    from .live import bare_name
+
     name = re.split(r"[\\/]", path)[-1].lower()
     for extension in (".exe", ".cmd", ".bat", ".ps1"):
         name = name.removesuffix(extension)
-    return name
+    return bare_name(name)
 
 
 def _process_names() -> Iterator[tuple[int, str]]:

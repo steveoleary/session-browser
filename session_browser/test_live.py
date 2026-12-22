@@ -52,6 +52,9 @@ class TestProgram:
             (["node", "/opt/homebrew/bin/pi", "--session", "x"], "pi"),
             (["/usr/local/bin/bun", "/x/pi"], "pi"),
             (["/Users/u/.local/bin/opencode", "-s", "ses_1"], "opencode"),
+            # As Homebrew names the file its "codex" is a link to.
+            (["/x/codex-aarch64-apple-darwin", "resume", "x"], "codex"),
+            (["/x/codex-command-runner"], ""),
             (["/opt/homebrew/bin/grok"], ""),  # so is Grok's
             (["node", "/x/chrome-devtools-mcp/main.js"], ""),
             (["vim", "pi"], ""),
@@ -63,6 +66,18 @@ class TestProgram:
         self, argv, agent
     ):
         assert live._program(argv) == agent
+
+    @pytest.mark.parametrize(
+        ("listed", "name"),
+        [
+            ("codex-aarch64-apple-darwin", "codex"),
+            ("codex-x86_64-un", "codex"),  # as much of it as Linux keeps
+            ("codex-command-runner", "codex-command-runner"),
+            ("codex", "codex"),
+        ],
+    )
+    def test_a_process_goes_by_its_name_less_what_it_was_built_for(self, listed, name):
+        assert live.bare_name(listed) == name
 
 
 class TestFillLive:
