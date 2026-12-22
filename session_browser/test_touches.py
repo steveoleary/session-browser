@@ -208,6 +208,34 @@ class TestThePathItself:
         assert touches(_bash(f"ls {here}/gone/x"), "gone")
         assert touches(_bash(f"ls {here}/x"), ".")
 
+    def test_a_symlink_and_what_it_leads_to_are_one_place(self, tmp_path):
+        (tmp_path / "wombat" / "src").mkdir(parents=True)
+        (tmp_path / "link").symlink_to("wombat")
+        for path in (f"{tmp_path}/link", f"{tmp_path}/link/src/.."):
+            assert touches(_bash(f"ls {tmp_path}/link/x"), path)
+            assert touches(_bash(f"ls {tmp_path}/wombat/x"), path)
+            assert PathFilter(path).holds(f"{tmp_path}/wombat/src")
+            assert not touches(_bash(f"ls {tmp_path}/wombats {tmp_path}/x"), path)
+            said = _bash(f"echo '{tmp_path}/wombat/x is it'")
+            assert not touches(said, path)
+
+    def test_a_home_that_is_a_symlink(self, tmp_path, monkeypatch):
+        # Calls write ~, and the current directory is where it leads.
+        (tmp_path / "disk" / "proj").mkdir(parents=True)
+        (tmp_path / "me").symlink_to("disk")
+        monkeypatch.setenv("HOME", f"{tmp_path}/me")
+        monkeypatch.chdir(tmp_path / "disk" / "proj")
+        assert touches(_bash("ls ~/proj/x"), ".")
+        assert not touches(_bash("ls ~/x"), ".")
+        assert touches(_bash("ls ~/x"), f"{tmp_path}/disk")
+
+    @pytest.mark.skipif(os.path.realpath("/tmp") == "/tmp", reason="/tmp is no link")
+    def test_the_two_names_of_tmp(self):
+        for path in ("/tmp/wombat", "/private/tmp/wombat"):
+            assert touches(_bash("cd /tmp/wombat && make"), path)
+            assert touches(_call("Read", {"file_path": "/private/tmp/wombat/a"}), path)
+            assert not touches(_bash("ls /private/wombat /tmp/wombats"), path)
+
     def test_it_may_be_a_file(self):
         assert touches(_bash("cat ../proj/a.py"), "~/proj/a.py")
         assert not touches(_bash("cat ../proj/a.pyc"), "~/proj/a.py")
@@ -277,6 +305,15 @@ class TestSplit:
         kept, unread = PathFilter("~/proj").split(sessions)
         assert [s.id for s in kept] == ["inside", "went"]
         assert unread == []
+
+    def test_a_symlink_of_another_name_is_scanned_for_by_both(
+        self, sessions, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        (tmp_path / "home").mkdir()
+        (tmp_path / "home" / "wombat").symlink_to("/Users/test/proj")
+        kept, _ = PathFilter("~/wombat").split(sessions)
+        assert [s.id for s in kept] == ["inside", "went"]
 
     def test_one_started_inside_is_never_opened(self, sessions):
         os.unlink(sessions[0].content_path)

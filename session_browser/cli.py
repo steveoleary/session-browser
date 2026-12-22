@@ -1177,7 +1177,8 @@ def _add_filter_args(p: argparse.ArgumentParser, *, by_message: bool = False) ->
         "does not, nor does a path that a variable or a loop puts together. "
         "Whole names only, case-insensitive: /a/proj is not /a/proj-old. A "
         "relative path in a call is read from where the call ran. PATH may be "
-        "relative to the current directory, and need not exist any more. It "
+        "relative to the current directory or go through a symlink, whose "
+        "target counts as well, and need not exist any more. It "
         "reads tool calls, so it is the slowest filter and runs after the "
         "others",
     )

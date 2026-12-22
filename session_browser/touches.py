@@ -63,18 +63,22 @@ class PathFilter:
 
     def __init__(self, path: str):
         self.path = resolve_path(path, None) or os.path.abspath(path)
-        # Compared without case, as --cwd and --repo are.
-        self._path = self.path.casefold()
-        self._inside = self._path.rstrip("/") + "/"
+        # Each way to write it, with what a path below it starts with. Compared
+        # without case, as --cwd and --repo are.
+        ways = dict.fromkeys(p.casefold() for p in _spellings(self.path))
+        self._ways = [(way, way.rstrip("/") + "/") for way in ways]
         # What the text of a call inside PATH cannot be without: PATH's last
         # component, or the longest run of it that JSON and shell quoting both
         # leave alone. Not so when PATH holds the home directory, which calls
         # write as ~.
-        name = os.path.basename(self._path)
-        runs = re.findall(r"[\w.-]+", name, re.ASCII)
-        self._needles = [max(runs, key=len, default=name) or "/"]
+        needles = []
+        for way in ways:
+            name = os.path.basename(way)
+            runs = re.findall(r"[\w.-]+", name, re.ASCII)
+            needles.append(max(runs, key=len, default=name) or "/")
         if self.holds(os.path.expanduser("~")):
-            self._needles += ["~", "$home", "${home}"]
+            needles += ["~", "$home", "${home}"]
+        self._needles = list(dict.fromkeys(needles))
 
     def holds(self, path: str | None, *, word: bool = False) -> bool:
         """Whether *path* is PATH or under it. A *word* of a script with a
@@ -82,11 +86,12 @@ class PathFilter:
         if not path:
             return False
         path = path.casefold()
-        if path == self._path:
-            return True
-        if not path.startswith(self._inside):
-            return False
-        return not word or _SPACE.search(path, len(self._path)) is None
+        for way, inside in self._ways:
+            if path == way:
+                return True
+            if path.startswith(inside) and not (word and _SPACE.search(path, len(way))):
+                return True
+        return False
 
     def split(self, sessions: list[Session]) -> tuple[list[Session], list[Session]]:
         """(the *sessions* that touch PATH, those that could not be read).
@@ -149,6 +154,25 @@ class PathFilter:
                 if self.holds(path, word=word):
                     return True
         return False
+
+
+def _spellings(path: str) -> Iterator[str]:
+    """*path* and the other ways a call may have written the same place.
+
+    A shell that went to /tmp/x on macOS says so, and a program that asks
+    where it is hears /private/tmp/x: in one history (2026-12-22) 85 names
+    under /tmp were written both ways, by different sessions. So: with its
+    symlinks followed, and through the links that lead back to it from the
+    places where one is usual. Any other link is known only when *path* goes
+    through it.
+    """
+    yield path
+    real = os.path.realpath(path)
+    yield real
+    for link in ("/tmp", "/var", "/etc", resolve_path("~", None)):
+        target = os.path.realpath(link)
+        if target != link and (real + "/").startswith(target + "/"):
+            yield link + real[len(target) :]
 
 
 def _read_batch(job: tuple[PathFilter, list[Session]]) -> list[bool | None]:
