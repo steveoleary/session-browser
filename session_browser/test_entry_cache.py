@@ -817,6 +817,43 @@ LIMITED = [
 ]
 
 
+# The same four ways, from an entry of the session _talk adds: a scan of its
+# cached text says that it holds a phrase, and not on which side of the entry.
+FROM_AN_ENTRY = [
+    ("wombat", "--after", "claude:talk:1", "--limit", "1"),
+    ("wombat", "--after", "claude:talk:1", "--limit", "5"),
+    ("wombat", "--after", "claude:talk:1", "--limit", "50"),
+    ("wombat", "--after", "claude:talk:1", "--sort", "oldest", "--limit", "4"),
+    ("wombat", "--after", "claude:talk:1", "--mode", "full", "--limit", "5"),
+    ("wombat", "--after", "claude:talk:3", "--limit", "50"),  # nothing after
+    ("sighted", "--after", "claude:talk:1", "--limit", "5"),  # only before it
+    ("sighted", "wombat", "--after", "claude:talk:1", "--limit", "5"),
+    ("diary", "--after", "claude:talk:1", "--limit", "5"),  # only its summary
+    ("wombat", "--before", "claude:talk:2", "--limit", "3"),
+]
+
+
+def _talk(tmp_path) -> Session:
+    """A session with a phrase on both sides of its entry 1, which was written
+    on the 3rd, and last active on the 8th."""
+    path = tmp_path / "talk.jsonl"
+    turns = [
+        ("user", "2026-06-03T09:00:00Z", "sighted: a wombat"),
+        ("assistant", "2026-06-03T09:01:00Z", "noted"),
+        ("user", "2026-06-08T09:00:00Z", "the wombat is back"),
+        ("assistant", "2026-06-08T09:01:00Z", "with a quokka"),
+    ]
+    write_claude_jsonl(
+        path,
+        [
+            {"type": role, "timestamp": at, "message": {"content": text}}
+            for role, at, text in turns
+        ],
+    )
+    session = Session(id="talk", provider="claude", content_path=str(path))
+    return _on(session, 8, "wombat diary")
+
+
 class TestALimitedSearchLoadsOnlyWhatItShows:
     """--limit under a metadata sort bounds the work, not just the output.
 
@@ -866,6 +903,32 @@ class TestALimitedSearchLoadsOnlyWhatItShows:
         assert run(*argv) == reference  # cold
         assert run(*argv) == reference  # warm
         assert run(*argv, rg=False) == reference
+
+    @pytest.mark.parametrize("argv", FROM_AN_ENTRY, ids=" ".join)
+    def test_from_an_entry_on_it_still_does(self, tmp_path, run, argv):
+        run.sessions.append(_talk(tmp_path))
+        reference = run(*argv, cache=False)
+        assert reference[0] == 0
+        assert run(*argv) == reference  # cold
+        assert run(*argv) == reference  # warm
+        assert run(*argv, rg=False) == reference
+        shown = {
+            r["id"]: r["first_match"]
+            for r in json.loads(reference[1])["results"]
+            if r["match_count"]
+        }
+        assert shown.get("claude:talk", 2) == 2
+
+    def test_an_entry_anchor_costs_its_own_session_and_no_other(self, tmp_path, run):
+        """The rows shown, plus the anchor twice: once for when the entry was
+        written, once to see which side of it the phrase is on."""
+        run.sessions.append(_talk(tmp_path))
+        run("wombat")
+        with patch.object(entry_cache, "load", wraps=entry_cache.load) as load:
+            _, out, _ = run("wombat", "--after", "claude:talk:1", "--limit", "1")
+        assert [r["id"] for r in json.loads(out)["results"]] == ["claude:c11"]
+        loaded = sorted(Path(c.args[0].source).stem for c in load.call_args_list)
+        assert loaded == ["c11", "talk", "talk", "uncached6"]
 
     def test_the_reference_is_worth_agreeing_with(self, run):
         _, out, _ = run("wombat", "--limit", "3", cache=False)

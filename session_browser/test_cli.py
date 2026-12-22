@@ -1045,6 +1045,18 @@ class TestAfterBefore:
         _, out, _ = cli("list", *argv)
         assert _ids(out) == expected
 
+    def test_at_one_instant_the_day_that_ended_is_tighter(self, cli, sessions):
+        """--until's day stops short of the midnight --before takes in."""
+        for sid in ("midnight", "twin"):
+            sessions.append(
+                replace(sessions[1], id=sid, updated_at="2026-06-05T00:00:00+00:00")
+            )
+        before = ("--before", "codex:midnight")
+        _, out, _ = cli("list", *before)
+        assert _ids(out) == ["codex:twin", "claude:aaa"]
+        _, out, _ = cli("list", *before, "--until", "2026-06-04")
+        assert _ids(out) == ["claude:aaa"]
+
     @pytest.mark.parametrize("flag", ["--after", "--before"])
     def test_around_is_refused(self, cli, flag):
         code, _, err = cli("list", "--around", "codex:bbb", flag, "claude:aaa")
@@ -1153,6 +1165,358 @@ class TestAfterBefore:
     def test_given_twice_is_refused(self, cli):
         with pytest.raises(SystemExit):
             cli("list", "--after", "claude:aaa", "--after", "codex:bbb")
+
+
+class TestEntryAnchor:
+    """--after/--before SESSION:ENTRY: bounded by the moment something was
+    said, because a long session can reverse itself before it ends."""
+
+    @pytest.fixture
+    def talks(self, monkeypatch, capsys, tmp_path):
+        """One long session and four short ones around the middle of it."""
+
+        def said(role, clock, text):
+            return {
+                "type": role,
+                "timestamp": f"2026-06-05T{clock}:00Z" if clock else "",
+                "message": {"content": [{"type": "text", "text": text}]},
+            }
+
+        def call(clock, n, command):
+            use = {
+                "type": "tool_use",
+                "id": f"toolu_{n}",
+                "name": "Bash",
+                "input": {"command": command},
+            }
+            return {
+                "type": "assistant",
+                "timestamp": f"2026-06-05T{clock}:00Z",
+                "message": {"content": [use]},
+            }
+
+        def output(clock, n, text):
+            result = {
+                "type": "tool_result",
+                "tool_use_id": f"toolu_{n}",
+                "content": text,
+            }
+            return {
+                "type": "user",
+                "timestamp": f"2026-06-05T{clock}:00Z",
+                "message": {"content": [result]},
+            }
+
+        transcripts = {
+            "long1": [
+                said("user", "10:00", "should the numbat count be cached?"),  # 0
+                call("10:01", 1, "frob numbat --before"),  # 1
+                output("10:02", 1, "numbat numbat numbat"),  # 2
+                said("assistant", "10:03", "decided: cache the numbat count"),  # 3
+                said("user", "", "carry on"),  # 4, and nothing says when
+                call("12:00", 2, "frob numbat --later"),  # 5
+                output("12:01", 2, "a numbat, uncached"),  # 6
+                said("user", "12:30", "no: do not cache the numbat"),  # 7
+                said("assistant", "12:31", "reverted, and the bilby too"),  # 8
+            ],
+            "earlier": [said("user", "09:00", "a numbat at breakfast")],
+            "between": [said("user", "11:00", "numbat numbat, meanwhile")],
+            "later": [said("user", "13:00", "the numbat, afterwards")],
+        }
+        updated = {
+            "long1": "2026-06-05T12:31:00+00:00",
+            "earlier": "2026-06-05T09:00:00+00:00",
+            "between": "2026-06-05T11:00:00+00:00",
+            "later": "2026-06-05T13:00:00+00:00",
+        }
+        sessions = []
+        for sid, records in transcripts.items():
+            f = tmp_path / f"{sid}.jsonl"
+            f.write_text("".join(json.dumps(r) + "\n" for r in records))
+            sessions.append(
+                Session(
+                    id=sid,
+                    provider="claude",
+                    # Only the anchor's title holds a phrase of its own.
+                    summary="numbat plans" if sid == "long1" else sid,
+                    updated_at=updated[sid],
+                    content_path=str(f),
+                )
+            )
+
+        def run(*argv: str):
+            monkeypatch.setattr(
+                "session_browser.cli.discover_all", lambda *a, **k: sessions
+            )
+            code = run_cli(list(argv))
+            captured = capsys.readouterr()
+            return code, captured.out, captured.err
+
+        run.sessions = sessions
+        run.path = tmp_path
+        return run
+
+    def _search(self, talks, *argv):
+        code, out, err = talks("search", *argv)
+        assert code == 0, err
+        return {r["session_id"]: r for r in json.loads(out)["results"]}
+
+    # -- the bound ---------------------------------------------------------
+
+    def test_the_bound_is_when_the_entry_was_written(self, talks):
+        _, out, _ = talks("list", "--after", "claude:long1")
+        assert _ids(out) == ["claude:later"]
+        _, out, _ = talks("list", "--after", "claude:long1:3")
+        assert _ids(out) == ["claude:later", "claude:long1", "claude:between"]
+
+    def test_stats_counts_the_anchor_too(self, talks):
+        _, out, _ = talks("stats", "--format", "json", "--after", "claude:long1:3")
+        data = json.loads(out)
+        assert data["total"] == 3
+        assert data["filters"]["after"] == "claude:long1:3"
+
+    def test_before_an_entry_leaves_the_session_out(self, talks):
+        _, out, _ = talks("list", "--before", "claude:long1:7")
+        assert _ids(out) == ["claude:between", "claude:earlier"]
+        # Its last entry is its last activity, which an inclusive bound holds.
+        _, out, _ = talks("list", "--before", "claude:long1:8")
+        assert _ids(out) == ["claude:between", "claude:earlier"]
+
+    def test_the_last_entry_has_nothing_after_it(self, talks):
+        _, out, _ = talks("list", "--after", "claude:long1:8")
+        assert _ids(out) == ["claude:later"]
+
+    def test_a_span_inside_one_session(self, talks):
+        argv = ("--after", "claude:long1:3", "--before", "claude:long1:7")
+        _, out, _ = talks("list", *argv)
+        assert _ids(out) == ["claude:between"]
+        assert "warnings" not in json.loads(out)
+        argv = ("--after", "claude:long1:7", "--before", "claude:long1:3")
+        _, out, _ = talks("list", *argv)
+        assert _ids(out) == []
+        [warning] = json.loads(out)["warnings"]
+        assert "--after claude:long1:7 starts the window" in warning
+
+    def test_other_bounds_still_apply_to_the_anchor(self, talks):
+        """What it said after the entry keeps it past --after, not past a
+        later --since or an --until it outlived."""
+        after = ("--after", "claude:long1:3")
+        _, out, _ = talks("list", *after, "--since", "2026-06-05T12:45:00Z")
+        assert _ids(out) == ["claude:later"]
+        _, out, _ = talks("list", *after, "--until", "2026-06-05T12:00:00Z")
+        assert _ids(out) == ["claude:between"]
+
+    def test_the_anchor_stays_when_its_last_activity_is_before_the_entry(self, talks):
+        """Discovery's last activity is the last message; a tool result or a
+        recap can be written after it, and so be the entry that was named."""
+        anchor = next(s for s in talks.sessions if s.id == "long1")
+        anchor.updated_at = "2026-06-05T12:00:30+00:00"
+        _, out, _ = talks("list", "--after", "claude:long1:7")
+        assert _ids(out) == ["claude:later", "claude:long1"]
+        anchor.updated_at = ""
+        _, out, _ = talks("list", "--after", "claude:long1:7")
+        assert set(_ids(out)) == {"claude:later", "claude:long1"}
+        assert "warnings" not in json.loads(out)
+
+    def test_the_callers_own_session_is_left_out_as_ever(self, talks, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "long1")
+        argv = ("list", "--after", "claude:long1:3")
+        _, out, _ = talks(*argv)
+        data = json.loads(out)
+        assert _ids(out) == ["claude:later", "claude:between"]
+        assert "--include-current" in data["warnings"][0]
+        _, out, _ = talks(*argv, "--include-current")
+        assert _ids(out) == ["claude:later", "claude:long1", "claude:between"]
+
+    # -- which entry of which session --------------------------------------
+
+    @pytest.mark.parametrize(
+        "ident", ["claude:long1:3", "long1:3", "claude:lo:3", "lo:3", "lo:003"]
+    )
+    def test_every_id_form_takes_an_entry(self, talks, ident):
+        _, out, _ = talks("list", "--after", ident)
+        assert _ids(out) == ["claude:later", "claude:long1", "claude:between"]
+
+    def test_digits_after_a_provider_are_an_id_prefix(self, talks):
+        """claude:7645 is a session, never entry 7645 of one called claude."""
+        code, _, err = talks("list", "--after", "claude:3")
+        assert code == 1
+        error = json.loads(err)["error"]
+        assert error["code"] == "unknown_session"
+        assert "claude:3" in error["message"]
+        talks.sessions[1].id = "3d0c"
+        _, out, _ = talks("list", "--after", "claude:3")
+        assert _ids(out) == ["claude:later", "claude:long1", "claude:between"]
+
+    @pytest.mark.parametrize("ident", ["claude:long1:3", "long1:3"])
+    def test_an_id_that_resolves_whole_wins(self, talks, ident):
+        """No provider writes an id with a colon in it today; one that did
+        must not be unreachable."""
+        later = next(s for s in talks.sessions if s.id == "later")
+        later.id = "long1:3"
+        _, out, _ = talks("list", "--before", ident)
+        assert _ids(out) == ["claude:long1", "claude:between", "claude:earlier"]
+
+    @pytest.mark.parametrize(
+        ("ident", "code_", "says"),
+        [
+            ("claude:long1:9", "invalid_range", "has 9 entries (indices 0..8)"),
+            ("claude:long1:4", "invalid_filter", "no recorded time"),
+            ("claude:wrong:3", "unknown_session", "unknown session id: claude:wrong"),
+            ("wrong:3", "unknown_session", "unknown session id: wrong"),
+            ("l:3", "ambiguous_session", "claude:later, claude:long1"),
+            # Not an entry's number, so these are ids, and nobody's.
+            ("claude:long1:", "unknown_session", "claude:long1:"),
+            ("claude:long1:-1", "unknown_session", "claude:long1:-1"),
+            ("claude:long1:last", "unknown_session", "claude:long1:last"),
+            ("claude:long1:3:4", "unknown_session", "claude:long1:3"),
+            ("claude:long1:" + "9" * 5000, "unknown_session", "claude:long1:9"),
+            (":3", "unknown_session", ":3"),
+            # The last colon of a time is not one either.
+            ("2026-06-05T10:03", "invalid_filter", "takes a session, not a date"),
+        ],
+    )
+    @pytest.mark.parametrize("flag", ["--after", "--before"])
+    def test_what_does_not_name_an_entry_is_an_error(
+        self, talks, flag, ident, code_, says
+    ):
+        code, _, err = talks("list", flag, ident)
+        assert code == 1
+        error = json.loads(err)["error"]
+        assert error["code"] == code_
+        assert says in error["message"]
+
+    def test_an_unreadable_or_empty_anchor_is_an_error(self, talks):
+        path = Path(talks.sessions[0].content_path)
+        path.write_text("")
+        code, _, err = talks("list", "--after", "claude:long1:0")
+        assert code == 1
+        assert "has 0 entries" in json.loads(err)["error"]["message"]
+        path.unlink()
+        code, _, err = talks("list", "--after", "claude:long1:0")
+        assert code == 1
+        assert json.loads(err)["error"]["code"] == "unreadable_session"
+        # Its last activity is discovery's, and needs no transcript.
+        code, _, _ = talks("stats", "--after", "claude:long1")
+        assert code == 0
+
+    def test_the_anchors_provider_is_discovered_too(self, talks, monkeypatch, capsys):
+        hints = []
+
+        def fake(providers=None):
+            hints.append(providers)
+            return talks.sessions
+
+        monkeypatch.setattr("session_browser.cli.discover_all", fake)
+        for ident in ("claude:long1:3", "long1:3"):
+            assert run_cli(["list", "--provider", "pi", "--after", ident]) == 0
+        capsys.readouterr()
+        assert hints == [["pi", "claude"], None]
+
+    # -- what is reported from the session itself --------------------------
+
+    @pytest.mark.parametrize("limit", [(), ("--limit", "5"), ("--limit", "2")])
+    @pytest.mark.parametrize("sort", ["recent", "matches", "first-said"])
+    def test_search_reports_only_what_the_anchor_said_later(self, talks, limit, sort):
+        whole = self._search(talks, "numbat")["long1"]
+        assert (whole["match_count"], whole["first_match"]) == (9, 0)
+        found = self._search(
+            talks, "numbat", "--after", "claude:long1:3", "--sort", sort, *limit
+        )
+        long1 = found["long1"]
+        assert long1["match_count"] == 3
+        assert (long1["first_match"], long1["last_match"]) == (5, 7)
+        assert long1["match_roles"] == {"tool": 2, "user": 1}
+        assert long1["first_authored_match"] == 7
+        assert long1["first_said_at"] == "2026-06-05T12:30:00Z"
+        assert [s["entry_index"] for s in long1["snippets"]] == [5, 6, 7]
+        # How long the session is does not depend on where it was entered.
+        assert long1["total_entries"] == 9
+
+    def test_every_sort_orders_by_what_came_after(self, talks):
+        """Counted whole the long session has the most matches and said it
+        first; after entry 6 it has one, said last but one."""
+        after = ("--after", "claude:long1:6")
+        orders = {
+            sort: list(self._search(talks, "numbat", *after, "--sort", sort))
+            for sort in ("recent", "oldest", "matches", "first-said")
+        }
+        assert orders == {
+            "recent": ["later", "long1"],
+            "oldest": ["long1", "later"],
+            "matches": ["later", "long1"],  # one each, so by recency
+            "first-said": ["long1", "later"],
+        }
+        assert list(
+            self._search(
+                talks, "numbat", "--after", "claude:long1:3", "--sort", "first-said"
+            )
+        ) == ["between", "long1", "later"]
+
+    @pytest.mark.parametrize("limit", [(), ("--limit", "5"), ("--limit", "1")])
+    def test_matches_up_to_the_entry_do_not_bring_the_anchor_in(self, talks, limit):
+        """Neither the entry itself nor its title: the title has no place
+        among the entries, so it cannot have come after one of them."""
+        found = self._search(talks, "numbat", "--after", "claude:long1:7", *limit)
+        assert list(found) == ["later"]
+        assert "long1" in self._search(talks, "plans")
+        for query in ("plans", "decided"):
+            argv = (query, "--after", "claude:long1:3", *limit)
+            assert self._search(talks, *argv) == {}
+
+    def test_a_title_match_is_still_named_beside_a_later_one(self, talks):
+        found = self._search(talks, "numbat", "--after", "claude:long1:3")
+        assert found["long1"]["summary_matches"] == ["numbat"]
+
+    @pytest.mark.parametrize(
+        ("role", "expected"),
+        [("user", (1, 7)), ("tool", (2, 5)), ("assistant", None)],
+    )
+    @pytest.mark.parametrize("limit", [(), ("--limit", "5")])
+    def test_role_composes(self, talks, role, expected, limit):
+        found = self._search(
+            talks, "numbat", "--after", "claude:long1:3", "--role", role, *limit
+        )
+        got = found.get("long1")
+        assert (got and (got["match_count"], got["first_match"])) == expected
+
+    @pytest.mark.parametrize("limit", [(), ("--limit", "5")])
+    def test_match_all_needs_every_phrase_after_the_entry(self, talks, limit):
+        after = ("--match-all", "--after", "claude:long1:3", *limit)
+        assert list(self._search(talks, "numbat", "bilby", *after)) == ["long1"]
+        # Said before it, and in the title, which counts for no phrase here.
+        assert self._search(talks, "bilby", "decided", *after) == {}
+        assert self._search(talks, "bilby", "plans", *after) == {}
+
+    def test_full_mode_carries_the_entries_after_it(self, talks):
+        argv = ("search", "numbat", "--mode", "full", "--after", "claude:long1:3")
+        _, out, _ = talks(*argv)
+        found = {r["session_id"]: r for r in json.loads(out)["results"]}
+        assert [e["entry_index"] for e in found["long1"]["entries"]] == [4, 5, 6, 7, 8]
+        assert found["long1"]["entries"][3]["text"] == "no: do not cache the numbat"
+        assert [e["entry_index"] for e in found["later"]["entries"]] == [0]
+        _, out, _ = talks(*argv, "--format", "text")
+        assert "- Entries: 4–8 of 9" in out
+        assert "decided: cache" not in out
+        assert "- Entries: 1\n" in out
+        out_dir = talks.path / "out"
+        code, _, _ = talks(*argv, "--output-dir", str(out_dir))
+        assert code == 0
+        assert "- Entries: 4–8 of 9" in (out_dir / "claude-long1.md").read_text()
+
+    def test_calls_lists_only_the_calls_after_it(self, talks):
+        _, out, _ = talks("calls", "frob")
+        assert [c["entry_index"] for c in json.loads(out)["calls"]] == [1, 5]
+        _, out, _ = talks("calls", "frob", "--after", "claude:long1:3")
+        [call] = json.loads(out)["calls"]
+        # Still paired with its output, by its place in the whole session.
+        assert (call["entry_index"], call["result_index"]) == (5, 6)
+        assert call["result"] == "a numbat, uncached"
+        _, out, _ = talks("calls", "frob numbat", "--after", "long1:3", "--count-by")
+        assert json.loads(out)["counts"] == [{"word": "--later", "count": 1}]
+        # The output came after entry 1; the call it answers did not.
+        _, out, _ = talks("calls", "numbat --before", "--after", "long1:1")
+        assert json.loads(out)["calls"] == []
 
 
 class TestListSortAndTruncation:

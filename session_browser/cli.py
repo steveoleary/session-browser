@@ -36,6 +36,7 @@ from .transcript import (
     Transcript,
     TranscriptEntry,
     TranscriptUnreadable,
+    _parse_ts,
     canonical_id,
     codex_fork_base,
     codex_prefix_entries,
@@ -322,6 +323,10 @@ everything is computed from those matches alone: which sessions are returned
 (before --limit), match_count, match_roles, first/last_match, snippets and
 --sort matches. A summary match is still reported but no longer qualifies a
 session by itself, since a summary has no role. "roles" echoes the flag.
+With --after SESSION:ENTRY the same holds of that one session for the entries
+after ENTRY: nothing up to it counts, nor does a summary match, and full mode
+returns its entries from there on. entry_index and total_entries stay the
+whole session's.
 With --output-dir, stdout is artifact_confirmation and manifest.json uses the
 artifact_manifest envelope.
 """.format(
@@ -957,23 +962,24 @@ def _add_filter_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--after",
         action=_Once,
-        metavar="SESSION",
+        metavar="SESSION[:ENTRY]",
         help="keep sessions whose last activity is at or after this "
-        "session's (same id forms as `get`: provider:id, raw id, or a unique "
-        "prefix); the session itself is left out. For checking whether what "
-        "it decided was changed later: it has the later sessions of the same "
-        "day, which a date typed into --since can miss. The session is found "
-        "whatever the other filters are, which apply to the results only. "
-        "Combines with --before, --since and --until, and the tighter bound "
-        "wins; not with --around",
+        "session's, itself left out: whatever came later, on the same day "
+        "too, which a date typed into --since can miss. Same id forms as "
+        "`get`, and found whatever the other filters are. SESSION:ENTRY "
+        "(claude:abc123:120, an entry_index from get or search) starts when "
+        "that entry was written instead; the session itself then stays if it "
+        "went on, and search and calls report from it only what comes after "
+        "that entry. With --since or --until as well, the tighter bound "
+        "wins; not combinable with --around",
     )
     p.add_argument(
         "--before",
         action=_Once,
-        metavar="SESSION",
-        help="keep sessions whose last activity is at or before this "
-        "session's, itself left out: --after's mirror. Both together give the "
-        "span between two sessions",
+        metavar="SESSION[:ENTRY]",
+        help="keep sessions whose last activity is no later than this "
+        "session's, or than the moment its ENTRY was written; itself left out "
+        "either way. With --after, the span between the two",
     )
     p.add_argument(
         "--around",
@@ -1136,6 +1142,17 @@ def _parse_window(value: str | None) -> timedelta:
 
 
 @dataclass(frozen=True)
+class _Anchor:
+    """What --after or --before was given, and the instant it stands for."""
+
+    session: Session
+    time: datetime
+    # For SESSION:ENTRY, the entry's index and whether any entry follows it.
+    entry: int | None = None
+    goes_on: bool = False
+
+
+@dataclass(frozen=True)
 class _Bounds:
     """The window the date and anchor flags ask for, resolved to instants.
 
@@ -1149,6 +1166,9 @@ class _Bounds:
     leave_out: tuple[Session, ...] = ()
     # --around's anchor time, which its order and its offsets measure from.
     around: datetime | None = None
+    # --after SESSION:ENTRY's anchor, when that session went on after the
+    # entry: it is part of the answer, from the next entry on.
+    after_entry: _Anchor | None = None
 
     def holds(self, ts: datetime) -> bool:
         if self.lower is not None and ts < self.lower:
@@ -1192,26 +1212,32 @@ def _resolve_bounds(
     lows: list[tuple[datetime, str]] = []
     highs: list[tuple[datetime, bool, str]] = []
     leave_out: list[Session] = []
+    after_entry = None
     if args.since:
         lows.append((_parse_date(args.since, "--since"), f"--since {args.since}"))
     if after:
         anchor = _bound_anchor(sessions, after, "--after", "--since")
-        lows.append((_anchor_time(anchor, "--after"), f"--after {after}"))
-        leave_out.append(anchor)
+        lows.append((anchor.time, f"--after {after}"))
+        if anchor.goes_on:
+            after_entry = anchor
+        else:
+            leave_out.append(anchor.session)
     if args.until:
         ts, exclusive = _until_bound(args.until)
         highs.append((ts, not exclusive, f"--until {args.until}"))
     if before:
         anchor = _bound_anchor(sessions, before, "--before", "--until")
-        highs.append((_anchor_time(anchor, "--before"), True, f"--before {before}"))
-        leave_out.append(anchor)
+        highs.append((anchor.time, True, f"--before {before}"))
+        leave_out.append(anchor.session)
     # The tighter of each. At one instant the exclusive upper bound is the
     # tighter, and its False sorts first.
     lower, low_flag = max(lows, key=lambda b: b[0], default=(None, ""))
     upper, inclusive, high_flag = min(
         highs, key=lambda b: b[:2], default=(None, True, "")
     )
-    bounds = _Bounds(lower, upper, not inclusive, tuple(leave_out))
+    bounds = _Bounds(
+        lower, upper, not inclusive, tuple(leave_out), after_entry=after_entry
+    )
     if lower is not None and not bounds.holds(lower) and warnings is not None:
         # Anchors taken in the wrong order are the likely way here, and an
         # empty list would read as "nothing happened in between".
@@ -1222,13 +1248,25 @@ def _resolve_bounds(
     return bounds
 
 
+# --after/--before's SESSION:ENTRY. Nine digits, so that int() cannot refuse one.
+_ENTRY_ANCHOR_RE = re.compile(r"(.+):([0-9]{1,9})")
+
+
 def _bound_anchor(
     sessions: list[Session], ident: str, flag: str, date_flag: str
-) -> Session:
-    """The session --after or --before names. git log's flags of the same
-    names take a date, so a date here is answered with the flag that does."""
+) -> _Anchor:
+    """What --after or --before names: a session, or an entry of one.
+
+    An id that resolves whole always wins, and digits after a provider's name
+    are an id prefix: claude:7645 is a session, never entry 7645 of one
+    called "claude". git log's flags of the same names take a date, so a
+    date here is answered with the flag that does."""
+    name, entry = ident, None
+    m = _ENTRY_ANCHOR_RE.fullmatch(ident)
+    if m and m[1].lower() not in ALL_SCANNERS and not _id_matches(sessions, ident):
+        name, entry = m[1], int(m[2])
     try:
-        return resolve_session(sessions, ident)
+        found = resolve_session(sessions, name)
     except CliError as exc:
         if exc.code == "unknown_session" and _reads_as_date(ident):
             raise CliError(
@@ -1236,6 +1274,37 @@ def _bound_anchor(
                 code="invalid_filter",
             ) from None
         raise
+    if entry is None:
+        return _Anchor(found, _anchor_time(found, flag))
+    return _entry_anchor(found, entry, flag)
+
+
+def _entry_anchor(session: Session, entry: int, flag: str) -> _Anchor:
+    """The moment *session*'s entry was written, which only its transcript
+    can say; from the entry cache when it is there."""
+    name = canonical_id(session)
+    try:
+        entries = load_transcript(session).entries
+    except (TranscriptUnreadable, OSError) as exc:
+        raise CliError(
+            f"could not read session {name}: {exc}", code="unreadable_session"
+        ) from exc
+    total = len(entries)
+    if entry >= total:
+        span = f" (indices 0..{total - 1})" if total else ""
+        raise CliError(
+            f"{flag} names entry {entry} of {name}, which has {total} entries{span}",
+            code="invalid_range",
+            details={"total_entries": total},
+        )
+    ts = _parse_ts(entries[entry].timestamp)
+    if ts is None:
+        raise CliError(
+            f"entry {entry} of {name} has no recorded time to anchor {flag} on; "
+            f"{flag} {name} goes by the session's last activity instead",
+            code="invalid_filter",
+        )
+    return _Anchor(session, ts, entry, goes_on=entry + 1 < total)
 
 
 def _reads_as_date(value: str) -> bool:
@@ -1404,8 +1473,16 @@ def apply_filters(
     if bounds.lower is not None or bounds.upper is not None:
         kept = []
         missing_time = 0
+        anchor = bounds.after_entry
+        anchored = anchor.session if anchor is not None else None
         for s in out:
             ts = _session_time(s)
+            if s is anchored:
+                # It went on after the entry, whatever its last activity says.
+                # That is the last message discovery reads, and a transcript
+                # can end in tool results or a recap written after it: 57 of
+                # 3,193 sessions had such an entry (2026-12-22).
+                ts = max(ts or anchor.time, anchor.time)
             if ts is None:
                 missing_time += 1  # date filters need a parseable time
             elif bounds.holds(ts):
@@ -1909,28 +1986,33 @@ def cmd_list(args) -> int:
     return 0
 
 
-def resolve_session(sessions: list[Session], ident: str) -> Session:
-    """Resolve provider:id, a raw id, or a unique prefix of either form.
-
-    Exact matches always win; only when nothing matches exactly does a
-    git-style prefix lookup run (`claude:7645` or bare `7645`), and it
-    resolves only when a single session matches."""
+def _id_matches(sessions: list[Session], ident: str) -> list[Session]:
+    """The sessions *ident* could mean: provider:id, a raw id, or a prefix
+    of either form. Exact matches always win; only when nothing matches
+    exactly does a git-style prefix lookup run (`claude:7645` or bare
+    `7645`)."""
     provider = raw = None
     if ":" in ident:
         provider, _, raw = ident.partition(":")
         for s in sessions:
             if s.provider == provider and s.id == raw:
-                return s
-    candidates = [s for s in sessions if s.id == ident]
-    if not candidates:
-        if provider is not None:
-            candidates = [
-                s
-                for s in sessions
-                if s.provider == provider and raw and s.id.startswith(raw)
-            ]
-        else:
-            candidates = [s for s in sessions if ident and s.id.startswith(ident)]
+                return [s]
+    exact = [s for s in sessions if s.id == ident]
+    if exact:
+        return exact
+    if provider is not None:
+        return [
+            s
+            for s in sessions
+            if s.provider == provider and raw and s.id.startswith(raw)
+        ]
+    return [s for s in sessions if ident and s.id.startswith(ident)]
+
+
+def resolve_session(sessions: list[Session], ident: str) -> Session:
+    """Resolve provider:id, a raw id, or a unique prefix of either form; it
+    resolves only when a single session matches."""
+    candidates = _id_matches(sessions, ident)
     if len(candidates) == 1:
         return candidates[0]
     if not candidates:
@@ -2635,6 +2717,9 @@ def cmd_search(args) -> int:
         and not (args.match_all and len(queries) > 1)
     )
     results = search_sessions(candidates, queries, keep_entries=keep, defer=defer)
+    anchor = bounds.after_entry
+    if anchor is not None:
+        _keep_after_entry(results, anchor, queries, trim=keep)
     if roles is not None:
         _keep_matches_in_roles(results, set(roles))
     summary_map = {
@@ -2646,6 +2731,10 @@ def cmd_search(args) -> int:
     # qualify a session by itself: the flag asks who said it, and a summary
     # cannot answer that.
     qualifying_summaries = summary_map if roles is None else {}
+    if anchor is not None:
+        # Nor has it a place among the entries, to be after one of them.
+        qualifying_summaries = dict(qualifying_summaries)
+        qualifying_summaries.pop(canonical_id(anchor.session), None)
     matched = [
         r
         for r in results
@@ -2744,7 +2833,10 @@ def cmd_calls(args) -> int:
         raise CliError("--clip must be >= 0 (0 disables)", code="invalid_filter")
     warnings: list[str] = []
     discovered = _discover(args)
-    candidates = apply_filters(discovered, args, apply_limit=False, warnings=warnings)
+    bounds = _resolve_bounds(discovered, args, warnings)
+    candidates = apply_filters(
+        discovered, args, bounds=bounds, apply_limit=False, warnings=warnings
+    )
     if args.sort == "oldest":
         _floor = datetime.min.replace(tzinfo=UTC)
         candidates.sort(key=lambda s: _session_time(s) or _floor)
@@ -2752,6 +2844,9 @@ def cmd_calls(args) -> int:
     # bytes lack the pattern, and keep_entries leaves each parsed transcript in
     # hand, so pairing a call with its output reads nothing a second time.
     results = search_sessions(candidates, [pattern], keep_entries=True)
+    if bounds.after_entry is not None:
+        # Not trimmed: a call finds its output by position in the whole.
+        _keep_after_entry(results, bounds.after_entry, [pattern])
     tool = args.tool.casefold() if args.tool else None
     calls: list[dict] = []
     words: dict[str, int] = {}
@@ -2960,6 +3055,46 @@ def _keep_matches_in_roles(results, roles: set[str]) -> None:
             r.match_count = sum(len(m.offsets) for m in r.matches)
 
 
+def _keep_after_entry(results, anchor: _Anchor, queries, *, trim: bool = False) -> None:
+    """Narrow the --after SESSION:ENTRY session's matches to those after the
+    entry, in place, and with *trim* the entries it carries as well.
+
+    As with _keep_matches_in_roles, everything downstream then counts only
+    those. A deferred match is loaded first: the scan that settled it says
+    the session holds the phrase, not where. That is one load more than
+    --limit's own rows cost, and only for a search given such an anchor.
+    """
+    for i, r in enumerate(results):
+        if r.session is not anchor.session:
+            continue
+        if r.deferred:
+            [r] = search_each([r.session], queries, keep_entries=trim)
+            results[i] = r
+        r.matches = [m for m in r.matches if m.entry_index > anchor.entry]
+        r.match_count = sum(len(m.offsets) for m in r.matches)
+        if trim and r.entries:
+            r.entries = r.entries[anchor.entry + 1 :]
+        return
+
+
+def _entries_carried(r) -> range:
+    """Absolute indices of the entries a full-mode result carries: every one,
+    unless _keep_after_entry trimmed it, and then the last so many."""
+    return range(r.total_entries - len(r.entries), r.total_entries)
+
+
+def _full_markdown(r) -> str:
+    """A full-mode result as Markdown; its header says which entries these
+    are when --after SESSION:ENTRY left only part of the session."""
+    t = Transcript(r.session, r.entries or [], r.warnings)
+    if not r.entries or len(r.entries) == r.total_entries:
+        return render_markdown(t)
+    carried = _entries_carried(r)
+    return render_markdown(
+        t, total_entries=r.total_entries, entry_range=(carried[0], carried[-1])
+    )
+
+
 def _write_search_artifacts(
     args, matched, skipped, warnings=None, *, anchor_ts=None, summary_map=None
 ) -> int:
@@ -2977,8 +3112,7 @@ def _write_search_artifacts(
                 f"{_filename_part(r.session.provider)}-"
                 f"{_filename_part(r.session.id)}.md"
             )
-            t = Transcript(r.session, r.entries or [], r.warnings)
-            planned.append((out_dir / fname, render_markdown(t)))
+            planned.append((out_dir / fname, _full_markdown(r)))
             item["file"] = fname
         items.append(item)
     manifest = {
@@ -3187,7 +3321,8 @@ def _result_item(
             item["snippets_omitted"] = omitted
     if include_entries and r.entries is not None:
         t = Transcript(r.session, r.entries, r.warnings)
-        item["entries"] = transcript_to_dict(t)["entries"]
+        carried = list(_entries_carried(r))
+        item["entries"] = transcript_to_dict(t, entry_indices=carried)["entries"]
     return item
 
 
@@ -3247,9 +3382,8 @@ def _print_search_text(args, matched, *, anchor_ts=None, summary_map=None) -> No
                 )
             print()
         elif args.mode == "full":
-            t = Transcript(r.session, r.entries or [], r.warnings)
             print()
-            print(render_markdown(t))
+            print(_full_markdown(r))
 
 
 # ---------------------------------------------------------------------------
