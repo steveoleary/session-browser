@@ -43,9 +43,11 @@ import os
 import shlex
 import shutil
 import subprocess
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from . import live, paths
 from .resume import resume_command
 from .transcript import lineage_ids
 
@@ -264,8 +266,22 @@ def list_terminals() -> list[CoreTerminal]:
         except HerdrCoreError:
             continue
         if isinstance(detail, dict):
-            terminals.append(_as_terminal(address, detail))
+            terminals.append(_past_the_shell(_as_terminal(address, detail)))
     return terminals
+
+
+def _past_the_shell(terminal: CoreTerminal) -> CoreTerminal:
+    """*terminal* with the agent its shell is running as its foreground.
+
+    On Windows herdr-core gives the shell itself for as long as that is open,
+    whatever it runs (hc on Windows 11, 2026-12-22): the arguments it was
+    started with, which can name a conversation long since closed, and its own
+    pid, which is not the one Claude Code's record goes by.
+    """
+    if sys.platform != "win32" or terminal.pid is None:
+        return terminal
+    agent = live.running_below(terminal.pid)
+    return replace(terminal, argv=agent.argv, pid=agent.pid) if agent else terminal
 
 
 def _as_terminal(address: str, raw: dict) -> CoreTerminal:
@@ -327,6 +343,8 @@ def _runs_provider(argv: tuple[str, ...], provider: str) -> bool:
     same id and is not the conversation. The program is the first argument,
     or the second when the first is an interpreter (``node .../codex``).
     """
+    if sys.platform == "win32":
+        return bool(argv) and live._windows_program(argv, {provider}) == provider
     return any(os.path.basename(arg) == provider for arg in argv[:2])
 
 
@@ -360,17 +378,10 @@ def space_for_cwd(
 
     A terminal's folder is where the user is actually working, which is why it
     decides rather than the space's own reported ``folder`` (see ``AppSpace``).
-    Paths are normalised because a provider-recorded ``cwd`` may carry a
-    trailing slash.
     """
-    target = os.path.normpath(cwd)
     by_id = {space.space_id: space for space in spaces}
     for terminal in terminals:
-        if (
-            terminal.space in by_id
-            and terminal.cwd
-            and os.path.normpath(terminal.cwd) == target
-        ):
+        if terminal.space in by_id and terminal.cwd and paths.same(terminal.cwd, cwd):
             return by_id[terminal.space]
     return None
 

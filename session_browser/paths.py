@@ -49,6 +49,13 @@ def fold(path: str) -> str:
     return flavour.normcase(plain(path)).rstrip("\\")
 
 
+def same(one: str, other: str) -> bool:
+    """Whether two paths name one place. A provider records its directory with
+    a trailing slash where a terminal multiplexer reports it without."""
+    normal = flavour.normpath
+    return fold(normal(one)) == fold(normal(other))
+
+
 # How a command writes the home directory, in a POSIX shell and on Windows, in
 # PowerShell and cmd too.
 _HOME = re.compile(r"(?:~|\$HOME|\$\{HOME\})(?=/|\Z)")

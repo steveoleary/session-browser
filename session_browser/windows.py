@@ -282,10 +282,29 @@ def processes(wanted: Collection[str]) -> list[tuple[int, list[str]]]:
     2026-12-22). Raises OSError when the process table cannot be read at all.
     """
     found = []
-    for pid, exe in _process_names():
+    for pid, _parent, exe in _process_table():
         if program_name(exe) in wanted:
             found.append((pid, [exe, *_arguments(pid)[1:]]))
     return found
+
+
+def processes_below(
+    root: int, wanted: Collection[str]
+) -> Iterator[tuple[int, list[str]]]:
+    """:func:`processes`, of those that *root* started, or that they did,
+    nearest first."""
+    children: dict[int, list[tuple[int, str]]] = {}
+    for pid, parent, exe in _process_table():
+        children.setdefault(parent, []).append((pid, exe))
+    below, seen = [root], {root}
+    for started_by in below:  # which grows as it is read
+        for pid, exe in children.get(started_by, ()):
+            if pid in seen:
+                continue  # the idle process is its own parent
+            seen.add(pid)
+            below.append(pid)
+            if program_name(exe) in wanted:
+                yield pid, [exe, *_arguments(pid)[1:]]
 
 
 def program_name(path: str) -> str:
@@ -300,7 +319,8 @@ def program_name(path: str) -> str:
     return bare_name(name)
 
 
-def _process_names() -> Iterator[tuple[int, str]]:
+def _process_table() -> Iterator[tuple[int, int, str]]:
+    """(pid, parent's pid, program's file name) of every process."""
     kernel32 = _kernel32()
     snapshot = kernel32.CreateToolhelp32Snapshot(_SNAP_PROCESSES, 0)
     if snapshot in (None, _INVALID_HANDLE):
@@ -310,7 +330,8 @@ def _process_names() -> Iterator[tuple[int, str]]:
         more = kernel32.Process32FirstW(snapshot, byref(entry))
         while more:
             raw = bytes(entry.szExeFile).decode("utf-16-le", "replace")
-            yield entry.th32ProcessID, raw.partition("\0")[0]
+            name = raw.partition("\0")[0]
+            yield entry.th32ProcessID, entry.th32ParentProcessID, name
             more = kernel32.Process32NextW(snapshot, byref(entry))
         # The walk ends by failing, and only this failure is the end. Any
         # other leaves a table cut short, and an agent missing from that would

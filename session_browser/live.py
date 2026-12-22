@@ -43,7 +43,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -104,11 +104,11 @@ def _program(argv: list[str]) -> str:
 
 
 # Agents whose script is not named for them, by the npm package it belongs to.
-_PACKAGES = {"pi-coding-agent": "pi"}
+_PACKAGES = {"pi-coding-agent": "pi", "claude-code": "claude"}
 
 
-def _windows_program(argv: list[str]) -> str:
-    """:func:`_program` for a Windows command line.
+def _windows_program(argv: Sequence[str], agents: Collection[str] = _AGENTS) -> str:
+    """:func:`_program` for a Windows command line: which of *agents* it runs.
 
     A program there has an extension and either slash in its path. And npm
     has no links to make: where macOS runs ``node /opt/homebrew/bin/pi``, the
@@ -126,14 +126,28 @@ def _windows_program(argv: list[str]) -> str:
 
     name = windows.program_name(argv[0])
     if name not in _INTERPRETERS:
-        return name if name in _AGENTS else ""
+        return name if name in agents else ""
     first, *others = [a for a in argv[1:] if not a.startswith("-")] or [""]
     for script in (first, *(a for a in others if _npm_package(a))):
         name = windows.program_name(script).removesuffix(".js")
         name = _PACKAGES.get(_npm_package(script), name)
-        if name in _AGENTS:
+        if name in agents:
             return name
     return ""
+
+
+def running_below(shell: int) -> AgentProcess | None:
+    """The agent that *shell*, a pid on Windows, is running, if it is one."""
+    from . import windows
+
+    agents = _AGENTS | _REGISTRIES.keys()
+    try:
+        for pid, argv in windows.processes_below(shell, agents | _INTERPRETERS):
+            if agent := _windows_program(argv, agents):
+                return AgentProcess(pid, agent, tuple(argv))
+    except Exception as exc:
+        log.debug("could not read what runs below %s: %s", shell, exc)
+    return None
 
 
 def _npm_package(script: str) -> str:

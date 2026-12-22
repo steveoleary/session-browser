@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import subprocess
 from unittest.mock import patch
 
 import pytest
 
-from session_browser import herdr, herdr_core, multiplexer
+from session_browser import herdr, herdr_core, live, multiplexer
 from session_browser.herdr_core import (
     AppSpace,
     CoreTerminal,
@@ -114,6 +115,37 @@ class TestFindTerminal:
         found = _terminal(argv=("node", "/opt/bin/codex", "resume", "abc"))
         assert herdr_core.find_terminal([found], "codex", {"abc"}) == found
 
+    def test_the_agent_as_windows_gives_it(self, monkeypatch):
+        monkeypatch.setattr(herdr_core.sys, "platform", "win32")
+        npm = r"C:\Users\test\AppData\Roaming\npm\node_modules"
+        for provider, argv in (
+            ("claude", (r"C:\Users\test\.local\bin\claude.exe",)),
+            ("claude", ("node.exe", npm + r"\@anthropic-ai\claude-code\cli.js")),
+            ("codex", (r"C:\nodejs\node.exe", npm + r"\@openai\codex\bin\codex.js")),
+            ("opencode", ("opencode.exe",)),
+            ("grok", (r"C:\Users\test\bin\grok.exe",)),
+        ):
+            found = _terminal(argv=(*argv, "resume", "abc"))
+            assert herdr_core.find_terminal([found], provider, {"abc"}) == found
+        reader = _terminal(argv=("session-browser.exe", "get", "abc"))
+        assert herdr_core.find_terminal([reader], "codex", {"abc"}) is None
+
+    def test_on_windows_a_terminal_is_what_its_shell_runs(self, monkeypatch):
+        shells = [_terminal("t1", ("pwsh.exe", "-NoExit"), pid=8), _terminal("t2")]
+        running = live.AgentProcess(16, "codex", ("codex.exe", "resume", "abc"))
+        monkeypatch.setattr(herdr_core.sys, "platform", "win32")
+        monkeypatch.setattr(live, "running_below", {8: running}.get)
+        _calls, fake_run = _stub(shells)
+        with patch.object(herdr_core.subprocess, "run", side_effect=fake_run):
+            found, other = herdr_core.list_terminals()
+        assert (found.argv, found.pid, found.cwd) == (
+            running.argv,
+            16,
+            shells[0].cwd,
+        )
+        assert other == shells[1]
+        assert herdr_core.find_terminal([found], "codex", {"abc"}) == found
+
     def test_a_different_providers_terminal_never_matches(self):
         terminals = [_terminal(argv=("codex", "resume", "abc"))]
         assert herdr_core.find_terminal(terminals, "claude", {"abc"}) is None
@@ -161,6 +193,13 @@ class TestSpaceForCwd:
         ]
         found = herdr_core.space_for_cwd(terminals, spaces, "/home/user/proj/")
         assert found == spaces[1]
+
+    def test_a_folder_in_another_case_is_the_same_on_windows(self, monkeypatch):
+        monkeypatch.setattr(herdr_core.paths, "flavour", ntpath)
+        spaces = [AppSpace("sp1", "one")]
+        terminals = [_terminal(cwd="C:\\Work\\Proj", space="sp1")]
+        found = herdr_core.space_for_cwd(terminals, spaces, "c:/work/proj/")
+        assert found == spaces[0]
 
     def test_no_terminal_in_the_folder_means_no_space(self):
         spaces = [AppSpace("sp1", "one")]

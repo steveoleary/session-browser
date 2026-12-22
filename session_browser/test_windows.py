@@ -533,6 +533,7 @@ class _FakeDll:
                 return 0
             name = (process["exe"] + "\0").encode("utf-16-le")
             entry._obj.th32ProcessID = process["pid"]
+            entry._obj.th32ParentProcessID = process.get("parent", 0)
             ctypes.memmove(
                 ctypes.addressof(entry._obj) + windows._ProcessEntry.szExeFile.offset,
                 name,
@@ -822,6 +823,23 @@ class TestLiveOnWindows:
         del world.processes[8]
         fill_live(sessions)
         assert [s.live for s in sessions] == [False, False]
+
+    def test_the_agent_a_shell_runs_is_found_below_it(self, world):
+        self._add(world, 0, "[System Process]", "", denied=True)  # its own parent
+        self._add(world, 8, "pwsh.exe", "pwsh -NoExit")
+        self._add(world, 12, "pwsh.exe", "pwsh -NoExit")
+        assert live.running_below(8) is None
+        # npm's codex: a script that node runs, which runs the program.
+        script = rf"{NPM}\@openai\codex\bin\codex.js"
+        self._add(world, 16, "node.exe", f"node {script} resume cx-1", parent=8)
+        self._add(world, 20, "codex.exe", "codex.exe resume cx-1", parent=16)
+        self._add(world, 24, "claude.exe", "claude", parent=12)
+        self._add(world, 28, "node.exe", "node serve.js", parent=12)
+        codex, claude = live.running_below(8), live.running_below(12)
+        assert (codex.pid, codex.agent, codex.argv[-1]) == (16, "codex", "cx-1")
+        assert (claude.pid, claude.agent) == (24, "claude")
+        world.walk_ends_with = 8  # the process table cannot be read
+        assert live.running_below(12) is None
 
     def test_a_program_is_its_file_whatever_it_was_started_as(self, world):
         self._add(world, 8, "codex.exe", "cx resume cx-1")

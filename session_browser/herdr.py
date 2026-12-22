@@ -43,6 +43,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
+from . import paths
 from .resume import resume_command
 from .transcript import lineage_ids
 
@@ -262,16 +263,15 @@ def find_pane(
     Herdr identifies a session either way round, and says which in ``kind``: an
     id for Claude and Codex, but for Pi the path of the transcript file, since
     that is what a Pi pane's detector can see. A ``path`` pane is therefore
-    compared against *content_path*, normalised on both sides, and never
+    compared against *content_path*, as one path to another, and never
     against the id set — the two namespaces have nothing in common, and
     comparing across them could only ever match by accident.
     """
-    target = os.path.normpath(content_path) if content_path else ""
     for pane in panes:
         if not pane.session_id or pane.agent != provider:
             continue
         if pane.session_kind == "path":
-            if target and os.path.normpath(pane.session_id) == target:
+            if content_path and paths.same(pane.session_id, content_path):
                 return pane
             continue
         if pane.session_id in session_ids:
@@ -284,12 +284,10 @@ def workspace_for_cwd(panes: list[HerdrPane], cwd: str) -> str | None:
 
     Herdr reports a workspace's own path only for the git-worktree-backed ones,
     but every pane reports its ``cwd``, so a folder's workspace is whichever
-    one holds a pane sitting in that folder. Paths are normalised because the
-    provider-recorded ``cwd`` may carry a trailing slash herdr's does not.
+    one holds a pane sitting in that folder.
     """
-    target = os.path.normpath(cwd)
     for pane in panes:
-        if pane.cwd and os.path.normpath(pane.cwd) == target:
+        if pane.cwd and paths.same(pane.cwd, cwd):
             return pane.workspace_id
     return None
 
