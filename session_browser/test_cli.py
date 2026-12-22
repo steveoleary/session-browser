@@ -1023,6 +1023,10 @@ class TestAfterBefore:
         data = json.loads(out)
         assert data["results"] == []
         assert [w for w in data["warnings"] if "no session can match" in w]
+        _, out, _ = cli("calls", "wombat", *argv)
+        data = json.loads(out)
+        assert data["calls"] == []
+        assert [w for w in data["warnings"] if "no session can match" in w]
         _, out, _ = cli("stats", "--format", "json", *argv)
         data = json.loads(out)
         assert data["total"] == 0
