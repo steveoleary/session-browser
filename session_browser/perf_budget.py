@@ -1082,11 +1082,20 @@ def _grok_corpus(home: Path) -> None:
 # place, and it is built here rather than by that workload so building it is
 # never counted as the workload's own SQL.
 OPENCODE_V2_TWIN = "opencode.db.v2-twin"
+# How many of a session's 20 messages predate the part table.
+OPENCODE_V2_INLINE_LINES = 4
 
 
 def _opencode_v2_twin(v1_path: Path) -> None:
-    """Write the v1 database's sessions as a v2 one: session_v2 and
-    session_message, a row per message with its text inside the JSON."""
+    """Write the v1 database's sessions as a 2.x one, in the shape 2.6 keeps:
+    session_v2 with how each last turn ended, session_message, and a
+    session_part row per piece, which an assistant message's own JSON leaves
+    empty.
+
+    The first replies of each session are as an earlier 2.x wrote them, text
+    in the message and no row, since a migrated database holds both. Every
+    session also thinks about the rare term in a reasoning row, which never
+    becomes an entry: a search that read it would parse all of them."""
     twin = v1_path.with_name(OPENCODE_V2_TWIN)
     src = sqlite3.connect(str(v1_path))
     dst = sqlite3.connect(str(twin))
@@ -1099,6 +1108,7 @@ def _opencode_v2_twin(v1_path: Path) -> None:
         "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, "
         "parent_id TEXT, fork_session_id TEXT, slug TEXT NOT NULL, "
         "directory TEXT NOT NULL, title TEXT, version TEXT NOT NULL, agent TEXT, "
+        "model TEXT, idle_outcome TEXT, "
         "time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)"
     )
     dst.execute(
@@ -1106,16 +1116,27 @@ def _opencode_v2_twin(v1_path: Path) -> None:
         "NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created "
         "INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL)"
     )
+    dst.execute(
+        "CREATE UNIQUE INDEX session_message_session_seq_idx "
+        "ON session_message (session_id, seq)"
+    )
+    dst.execute(
+        "CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT "
+        "NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, "
+        "time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, "
+        "data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal))"
+    )
     dst.executemany(
         "INSERT INTO project VALUES (?, ?, ?, ?, ?, ?)",
         src.execute("SELECT * FROM project"),
     )
     dst.executemany(
         "INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, "
-        "title, version, agent, time_created, time_updated) "
-        "VALUES (?, ?, ?, ?, ?, ?, '2', ?, ?, ?)",
+        "title, version, agent, model, idle_outcome, time_created, time_updated) "
+        "VALUES (?, ?, ?, ?, ?, ?, '2', ?, ?, 'succeeded', ?, ?)",
         src.execute(
             "SELECT id, project_id, parent_id, slug, directory, title, agent, "
+            """'{"id": "perf-model", "providerID": "perf"}', """
             "time_created, time_updated FROM session"
         ),
     )
@@ -1127,15 +1148,28 @@ def _opencode_v2_twin(v1_path: Path) -> None:
         )
     ):
         role = json.loads(mdata)["role"]
-        text = json.loads(pdata)["text"]
-        data = (
-            {"text": text, "files": [], "agents": []}
-            if role == "user"
-            else {"content": [{"type": "text", "text": text}]}
-        )
+        piece = json.loads(pdata)
+        parts = []
+        if role == "user":
+            data = {"text": piece["text"], "files": [], "agents": []}
+        elif int(mid.rsplit("-m", 1)[1]) < OPENCODE_V2_INLINE_LINES:
+            data = {"content": [piece]}
+        else:
+            data = {"content": []}
+            parts = [
+                {"type": "reasoning", "text": f"considering {QUERY_RARE}"},
+                piece,
+            ]
         dst.execute(
             "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)",
             (mid, sid, role, seq, created, created, json.dumps(data)),
+        )
+        dst.executemany(
+            "INSERT INTO session_part VALUES (?, ?, ?, ?, NULL, ?, ?, ?)",
+            [
+                (mid, sid, n, part["type"], created, created, json.dumps(part))
+                for n, part in enumerate(parts)
+            ],
         )
     dst.commit()
     dst.close()
@@ -1683,10 +1717,13 @@ def workloads(ledger: WorkLedger) -> list[Workload]:
         ),
         Workload(
             "cli.search.opencode.v2",
-            "The same scan over OpenCode 2.x's schema: one thin raw pass over "
-            "session_message before the ordered read, so only survivors are "
-            "parsed. The v1 attempt each reader makes first must stay free -- "
-            "rejected while preparing, it never counts as a statement.",
+            "The same scan over OpenCode 2.x's schema: one statement makes a "
+            "thin raw pass over the messages and their parts before the ordered "
+            "read, so only survivors are parsed. Every session's reasoning "
+            "holds the term and is never an entry, so reading it would parse "
+            "them all. The v1 attempt each reader makes first must stay free -- "
+            "rejected while preparing, it never counts as a statement -- and a "
+            "session's ending comes from its own row, not a query for it.",
             lambda: _with_opencode_v2(
                 lambda: _cli("search", QUERY_RARE, "--provider", "opencode")
             ),
@@ -2254,6 +2291,39 @@ def _probe_codex_jsonl(root: Path) -> Path:
     return path
 
 
+def _probe_opencode_rows() -> list[tuple]:
+    """The joined rows of an OpenCode 2.x session as its parser gets them: a
+    prompt, then a reply of six pieces, mostly tool calls, as a real one is."""
+    stamp = 1767603600000
+    ran = {"created": stamp, "completed": stamp + 40}
+    rows = []
+    for i in range(20):
+        prompt = json.dumps({"text": f"question {i} about offsets"})
+        rows.append(("ses", f"u{i}", prompt, stamp, None, None, "user"))
+        reply = json.dumps({"content": [], "finish": "stop", "time": ran})
+        for n in range(6):
+            piece = (
+                {"type": "text", "text": f"answer {i}"}
+                if n == 5
+                else {
+                    "type": "tool",
+                    "id": f"call_{i}_{n}",
+                    "name": "shell",
+                    "time": ran,
+                    "state": {
+                        "status": "completed",
+                        "input": {"command": f"ls {n}"},
+                        "content": [{"type": "text", "text": f"file {n}"}],
+                        "metadata": {"exit": 0},
+                    },
+                }
+            )
+            rows.append(
+                ("ses", f"a{i}", reply, stamp, json.dumps(piece), stamp, "assistant")
+            )
+    return rows
+
+
 def loop_probes(root: Path) -> list[LoopProbe]:
     jsonl = _probe_jsonl(root)
     codex_jsonl = _probe_codex_jsonl(root)
@@ -2282,6 +2352,12 @@ def loop_probes(root: Path) -> list[LoopProbe]:
         for _ in transcript._dedupe_codex_turns(
             transcript._parse_jsonl(codex_jsonl, warnings, transcript._codex_entries)
         ):
+            pass
+
+    opencode_rows = _probe_opencode_rows()
+
+    def opencode_entries() -> None:
+        for _ in transcript._opencode_v2_entries_from_rows(opencode_rows):
             pass
 
     def ticking_rows() -> None:
@@ -2388,6 +2464,14 @@ def loop_probes(root: Path) -> list[LoopProbe]:
             "read -- including the reasoning and tool records that never "
             "produce a user-visible entry.",
             codex_entries,
+        ),
+        LoopProbe(
+            "loop.opencode_entries",
+            "OpenCode 2.x's rows to entries. The join repeats a message on "
+            "every row of its pieces, and its JSON must be decoded once and "
+            "not once per piece; OpenCode is never cached, so this is paid "
+            "by every search and read of it.",
+            opencode_entries,
         ),
         LoopProbe(
             "loop.codex_db_rows",
