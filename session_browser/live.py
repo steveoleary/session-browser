@@ -164,14 +164,21 @@ def running_in(pid: int, argv: Sequence[str]) -> AgentProcess | None:
                 break
     except Exception as exc:
         log.debug("could not read what runs below %s: %s", pid, exc)
-    # Scoop starts a program through one of the same name that hands on what it
-    # was told, and Claude Code's record goes by the program's own pid. Any
-    # other agent below an agent is one that it started.
+    # Scoop starts a program through one of the same name, and Claude Code's
+    # package can through a script: each hands on what it was told, and the
+    # record of the session goes by the program's own pid. Any other agent below
+    # an agent is one that it started.
     if below and (
-        not itself or (below.agent, below.argv[1:]) == (itself, tuple(argv[1:]))
+        not itself or (itself, _told(argv)) == (below.agent, _told(below.argv))
     ):
         return running_in(below.pid, below.argv)
     return AgentProcess(pid, itself, tuple(argv)) if itself else None
+
+
+def _told(argv: Sequence[str]) -> tuple[str, ...]:
+    """What *argv* has for the agent: all after the program, or its script."""
+    scripts = (i for i, a in enumerate(argv) if i and _npm_package(a) in _PACKAGES)
+    return tuple(argv[next(scripts, 0) + 1 :])
 
 
 def _npm_package(script: str) -> str:

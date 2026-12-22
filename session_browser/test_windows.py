@@ -863,6 +863,10 @@ class TestLiveOnWindows:
         self._add(world, 20, "codex.exe", "codex mcp-server", parent=16)
         assert live.running_in(8, ["pwsh"]).pid == 16
         assert live.running_in(12, ["claude", "--resume", "x"]).pid == 16
+        # Claude Code's own launcher does the same from a script.
+        script = NPM + r"\@anthropic-ai\claude-code\cli-wrapper.cjs"
+        assert live.running_in(12, ["node", script, "--resume", "x"]).pid == 16
+        assert live.running_in(12, ["node", script, "--resume", "y"]).pid == 12
 
     def test_an_agent_is_not_below_a_shell_that_began_after_it(self, world):
         # Its parent has ended, and the shell has been given the number.
