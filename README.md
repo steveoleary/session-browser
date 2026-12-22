@@ -104,6 +104,21 @@ command while you work on that checkout, run `scripts/install-hooks.sh` and
 `scripts/install-cli.sh` instead: the command then runs the last commit on `main`,
 and a half-finished edit cannot break it for them. `scripts/dev` runs the checkout.
 
+### On Windows
+
+It runs natively, in Windows Terminal or any other console, and reads the
+histories in your Windows home folder. Agents you run inside WSL keep theirs
+there, so install it in WSL as well to see those. The resume command it copies
+is written for PowerShell.
+
+### With ripgrep, faster
+
+Nothing else is needed, but with [ripgrep](https://github.com/BurntSushi/ripgrep)
+on your path a search is several times quicker. On one machine with 3,200
+sessions, two searches that take 0.6 seconds with it take 1.5 and 4.1 without,
+and give the same answers. It is `brew install ripgrep` on macOS and
+`winget install BurntSushi.ripgrep.MSVC` on Windows.
+
 ## See it in action
 
 ### Search across every session
@@ -302,7 +317,8 @@ Press `?` in the app for the complete key map.
 | `q` | Quit |
 
 A row can carry a mark before its summary: `▶` a running agent process still
-holds the session (resuming or deleting it then asks first, or refuses),
+holds the session (resuming or deleting it then asks first, or refuses; Codex's
+background server can hold one for a minute after you close it),
 `?` / `…` / `✗` its last turn was unanswered, stopped mid-tool-call, or
 cancelled, and `↺` the summary is Claude Code's own recap rather than the
 opening prompt.

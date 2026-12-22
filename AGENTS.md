@@ -74,6 +74,28 @@ is identical to three decimal places, since `and` short-circuits the same way.
 Both were reverted to the idiomatic form. A hot loop is exactly where intuition
 about CPython is least reliable — `timeit` it before you reach for a noqa.
 
+## Windows
+
+It runs natively there, and CI runs the whole suite on Windows on every push.
+What that asks of a change made on a Mac:
+
+- **Name the encoding wherever text is opened**, read, written or piped:
+  Windows' own default is not UTF-8. A test reads the source for one left out.
+- **Compare, fold and show working directories through `paths.py`.** Windows
+  takes either slash and any case for one directory, and the agents there write
+  four or five spellings of it. A test gets Windows' rules on any machine by
+  putting `ntpath` in `paths.flavour`; the `windows_paths` fixture does it.
+- **Win32 calls live in `windows.py`**, and `test_windows.py` holds a fake of
+  each, so what is built on them is tested on a Mac too. Declare the argument
+  and result types of a new one: an undeclared call cuts a handle to 32 bits
+  without a word.
+- **`bless` is for macOS or Linux**, and refuses on Windows. Two kinds of number
+  are Windows' own and not enforced there: how often ripgrep is started, since a
+  command line is an eighth as long, and the loop opcode budgets.
+
+`scripts/` and the git hooks are the exception. They are for macOS and Linux,
+and their tests are skipped on Windows.
+
 ## Performance is a gate, not a trade-off
 
 Retrieval speed is the product here. A change that slows it down is not weighed
