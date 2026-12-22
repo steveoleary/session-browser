@@ -34,9 +34,11 @@ recorded under `claude.interrupted`, and it comes from the parent's Agent
 `tool_use` block rather than a tool result, because a killed child never gets
 one (below).
 
-**Claude Code 2.1.272**, a third session recorded 2026-09-15 under
-`-fixture-spawn-claude-wf`: one Workflow-tool run, `probe`, whose script made a
-single `agent()` call labelled `zeta` in phase `Probe`. The Workflow tool needs
+**Claude Code 2.1.272**, a third session recorded 2026-09-15 under `-wf` (a
+short name, for the paths below it are the longest in this repository, and a
+checkout on Windows has 260 characters for each): one Workflow-tool run,
+`probe`, whose script made a single `agent()` call labelled `zeta` in phase
+`Probe`. The Workflow tool needs
 an explicit opt-in, so the headless prompt opened with `ultracode: use a
 workflow` and `Workflow` was in both `--tools` and `--allowedTools`; Haiku 4.5
 answered without calling anything, twice, and Sonnet 5 complied. Recorded under
@@ -215,8 +217,8 @@ session for a child, the spawning agent's id for a grandchild. The parent
 sessions carry `parent_id: ""`, because Claude Code now exposes the link.
 
 ```bash
-.venv/bin/python docs/fixtures/subagent-ground-truth/verify_case.py baseline
-.venv/bin/python docs/fixtures/subagent-ground-truth/verify_case.py candidate
+.venv/bin/python docs/fixtures/subagents/verify_case.py baseline
+.venv/bin/python docs/fixtures/subagents/verify_case.py candidate
 ```
 
 The verifier copies `home/` to a temporary directory and builds the OpenCode

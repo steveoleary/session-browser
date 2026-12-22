@@ -1970,3 +1970,19 @@ def test_windows_is_held_to_the_budgets_it_shares(monkeypatch):
 
     monkeypatch.setattr(perf_budget.sys, "platform", "linux")
     assert len(perf_budget.compare(measured, budgets)[0]) == 2
+
+
+def test_a_checkout_fits_where_uv_puts_it():
+    r"""git stops at 260 characters on Windows, and uv checks this repository out
+    in C:\Users\<name>\AppData\Local\uv\cache\git-v0\checkouts\<16>\<7>, so a
+    fixture with one long path was all it took for nobody to install it there."""
+    listed = subprocess.run(
+        ["git", "-C", str(Path(__file__).resolve().parents[1]), "ls-files"],
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if listed.returncode:
+        pytest.skip("not a checkout")
+    longest = max(listed.stdout.splitlines(), key=len)
+    assert len(longest) <= 160, longest

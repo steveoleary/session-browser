@@ -48,9 +48,7 @@ KILL_PROJECT_DIR = (
 )
 WORKFLOW = CLAUDE["workflow"]
 WF_PARENT = WORKFLOW["parent_session"]
-WF_PROJECT_DIR = (
-    FIXTURE_DIR / "home" / ".claude" / "projects" / "-fixture-spawn-claude-wf"
-)
+WF_PROJECT_DIR = FIXTURE_DIR / "home" / ".claude" / "projects" / "-wf"
 CLAUDE_PARENTS = {CLAUDE_PARENT, KILL_PARENT, WF_PARENT}
 CLAUDE_EDGES = CLAUDE["edges"] + [INTERRUPTED["edge"], WORKFLOW["edge"]]
 

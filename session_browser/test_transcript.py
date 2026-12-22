@@ -1045,7 +1045,7 @@ class TestCodexCommandFailures:
 class TestCodexCopiedHistory:
     """A spawned child's rollout opens with its spawner's history. Only the
     child's own turns are its transcript; the end-to-end case is pinned by
-    the subagent-ground-truth fixture."""
+    the subagents fixture."""
 
     SPAWN = "2026-09-13T20:48:43.124Z"  # 1789332523
 
