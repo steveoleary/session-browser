@@ -442,6 +442,24 @@ class TestCallScripts:
                 ),
                 ["frob a"],
             ),
+            (
+                # Codex on Windows, where PowerShell runs it.
+                (
+                    'const a = await tools.shell_command({command:"frob a",workdir:"C:/"});\n'
+                    "const more = ['frob b', 'frob c'];\n"
+                    "for (const command of more) await tools.shell_command({command});\n"
+                    "text(a)"
+                ),
+                ["frob a", "frob b", "frob c"],
+            ),
+            (
+                # That key is any object's, unless it is handed to one.
+                (
+                    "const r = await tools.exec_command({cmd: 'frob a'});\n"
+                    "text({command: ['frob a', 'frob b'][0], r})"
+                ),
+                ["frob a"],
+            ),
             ("// tools.exec_command({cmd: 'no'})\n/* exec_command({cmd:'no'}) */", []),
             (
                 'const p = "exec_command({cmd: \\"no\\"})"; await tools.apply_patch(p)',

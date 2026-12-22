@@ -887,6 +887,9 @@ class TestCodexCommandFailures:
                 self._item("completed", 0, ["/bin/zsh", "-lc", "ls"], "a\n"),
                 self._item("failed", 2, ["/bin/zsh", "-lc", "herdr pane"], "usage\n"),
                 self._item("failed", None, "make check"),
+                self._item(
+                    "failed", 1, [r"C:\bin\pwsh.exe", "-NoProfile", "-Command", "rg x"]
+                ),
                 {
                     "type": "response_item",
                     "payload": {
@@ -903,8 +906,9 @@ class TestCodexCommandFailures:
             ),
             ("make check [failed]", {"kind": "command", "is_error": True}),
         ]
-        assert entries[2].metadata == {"kind": "output"}
-        assert len(entries) == 3
+        assert entries[2].text == "rg x [exit 1]"
+        assert entries[3].metadata == {"kind": "output"}
+        assert len(entries) == 4
 
     def test_a_listed_output_reads_as_its_text_not_its_json(self, tmp_path):
         """Code-mode outputs are lists of content items. Serialized whole they

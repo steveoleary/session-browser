@@ -920,12 +920,13 @@ def call_scripts(tool: str, text: str) -> list[str]:
 
 # -- Codex's exec: JavaScript ------------------------------------------------
 #
-# Codex batches commands in JavaScript: tools.exec_command({cmd: "..."}). Of
-# 26,445 uses on one machine (2026-12-22), 94% are handed a literal. The rest
-# are handed a name, for a script that sits in a list being mapped over, in a
-# variable, or in the arguments of a small helper. Those are told by where the
-# string stands. Following the names properly was built first: eight times this
-# much code, to find 1% more commands, most of them passes of a loop.
+# Codex batches commands in JavaScript: tools.exec_command({cmd: "..."}), and on
+# Windows mostly tools.shell_command({command: "..."}). Of 26,445 uses on one
+# machine (2026-12-22), 94% are handed a literal. The rest are handed a name,
+# for a script that sits in a list being mapped over, in a variable, or in the
+# arguments of a small helper. Those are told by where the string stands.
+# Following the names properly was built first: eight times this much code, to
+# find 1% more commands, most of them passes of a loop.
 
 _JS_TOKEN = re.compile(
     r"""
@@ -954,14 +955,17 @@ _SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
 def _codex_scripts(source: str) -> list[str]:
-    """The shell scripts a piece of Codex JavaScript hands to exec_command, in
-    source order.
+    """The shell scripts a piece of Codex JavaScript hands to exec_command, or
+    on Windows to shell_command, in source order.
 
     What code fills in stays ``${name}``, or ``${…}`` when it is more than a
     name: one opaque word part to the shell half as well. So a template that a
     loop fills in is one script here, however many times the loop ran it.
     """
-    if "exec_command" not in source and "load(" not in source:
+    keys = ("cmd",)
+    if "shell_command" in source:
+        keys = ("cmd", "command")
+    elif "exec_command" not in source and "load(" not in source:
         return []
     kinds: list[str] = []
     words: list[str] = []
@@ -993,14 +997,14 @@ def _codex_scripts(source: str) -> list[str]:
     for i in range(len(words) - 2):
         # Two words back wraps to the "" padding at the start, on purpose.
         word, before, earlier = words[i], words[i - 1], words[i - 2]
-        if word == "cmd" and kinds[i] != "punct":
+        if word in keys and kinds[i] != "punct":
             if words[i + 1] == ":" and kinds[i + 1] == "punct":
                 by_name = by_name or kinds[i + 2] != "string"
             elif kinds[i] == "name" and before in ("{", ","):
                 by_name = by_name or words[i + 1] in ("}", ",")
         elif kinds[i] != "string":
             continue
-        elif before == ":" and earlier == "cmd":
+        elif before == ":" and earlier in keys:
             found.append((word, True))
         elif " " not in word.strip():
             continue  # a label, a file name, a process id

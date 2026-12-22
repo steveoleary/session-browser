@@ -4902,16 +4902,18 @@ def _codex_failed_command(item: dict, code, ts: str) -> TranscriptEntry:
     """A command a code-mode script ran that failed, as an entry of its own.
 
     A code-mode tool call runs any number of commands and its output says
-    only "Script completed", so a failure inside it is invisible to anything
-    reading outputs. The CommandExecution item carries it, per command. Only
-    failures become entries: a successful command adds nothing the output
-    does not, and an entry per command would multiply the transcript.
+    "Script completed" when they fail, so a failure inside it is invisible to
+    anything reading outputs. The CommandExecution item carries it, per
+    command. Only failures become entries: a successful command adds nothing
+    the output does not, and an entry per command would multiply the
+    transcript.
     """
     cmd = item.get("command")
     if type(cmd) is list:
-        # ["/bin/zsh", "-lc", "herdr pane"]: the shell wrapper is noise.
-        if len(cmd) == 3 and cmd[1] in ("-lc", "-c"):
-            cmd = cmd[2]
+        # ["/bin/zsh", "-lc", "herdr pane"], or on Windows [pwsh.exe,
+        # "-NoProfile", "-Command", ...]: the shell wrapper is noise.
+        if len(cmd) > 2 and cmd[-2] in ("-lc", "-c", "-Command"):
+            cmd = cmd[-1]
         else:
             cmd = " ".join(str(c) for c in cmd)
     elif type(cmd) is not str:
