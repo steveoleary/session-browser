@@ -1083,7 +1083,8 @@ def _ending_states(value: str) -> frozenset[str]:
 _MESSAGE_FILTER_HELP = {
     "since": "only messages written at or after this: ISO 8601, today, "
     "yesterday, or relative like -30m/-2h/-1d/-1w; a date-only value means from "
-    "the start of that day (today and yesterday: local midnight)",
+    "the start of that day in UTC, as times are printed (today and yesterday: "
+    "local midnight)",
     "until": "only messages written at or before this; same forms as --since. A "
     "date-only value includes that whole day. A session that went on after it "
     "still gives what was said before it",
@@ -1187,7 +1188,8 @@ def _add_filter_args(p: argparse.ArgumentParser, *, by_message: bool = False) ->
         or "lower bound on last activity (newest message, not "
         "file mtime): ISO 8601, today, yesterday, or relative like "
         "-30m/-2h/-1d/-1w; a date-only value means from the "
-        "start of that day (today and yesterday: local midnight). For what "
+        "start of that day in UTC, as times are printed (today and yesterday: "
+        "local midnight). For what "
         "came after a session you already have, --after takes the session",
     )
     p.add_argument(
