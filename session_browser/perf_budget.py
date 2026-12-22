@@ -89,7 +89,14 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import compressed, discovery, entry_cache, scan_memo, transcript
+from . import (
+    compressed,
+    discovery,
+    entry_cache,
+    scan_memo,
+    shell_commands,
+    transcript,
+)
 
 BUDGETS_PATH = Path(__file__).resolve().parent.parent / "docs" / "perf_budgets.json"
 
@@ -1916,6 +1923,20 @@ def workloads(ledger: WorkLedger) -> list[Workload]:
             needs_rg=True,
         ),
         Workload(
+            "cli.calls.command",
+            "A command's name is a phrase like any other: --command loads the "
+            "sessions that hold it, once each, and never the rest to split "
+            "their scripts. Every counter equals cli.calls.rare's.",
+            warm(lambda: _cli("calls", "--command", QUERY_RARE)),
+            needs_rg=True,
+        ),
+        Workload(
+            "cli.calls.session",
+            "calls --session reads the session it names and no other, and "
+            "discovers only that session's provider: no scan, one load.",
+            warm(lambda: _cli("calls", "--session", "claude:perf-claude-0000")),
+        ),
+        Workload(
             "cli.list.codex_rewound",
             "A rewound Codex thread's earlier files are attached by name and "
             "never opened in discovery: every counter equals cli.list's. The "
@@ -2433,6 +2454,28 @@ def loop_probes(root: Path) -> list[LoopProbe]:
         for r in rows:
             discovery._codex_session_from_row(r)
 
+    def split_script() -> None:
+        # What agents write: a few commands chained, quoting, a pipe, a
+        # substitution, and a heredoc whose body has to be passed over whole.
+        script = "\n".join(
+            f'cd /p/{i} && FROB={i} frob list --at "$HOME/{i}" 2>&1 | head -5; '
+            f'echo "n=$(wc -l < notes{i})"\n'
+            f"cat > out{i} <<'EOF'\nit's text; not a command\nEOF"
+            for i in range(40)
+        )
+        for command in shell_commands.split_script(script):
+            command.after(["frob", "list"])
+
+    def codex_scripts() -> None:
+        cmds = ", ".join(f'"frob show {i} | head"' for i in range(40))
+        shell_commands.call_scripts(
+            "exec",
+            f"exec(const cmds = [{cmds}];\n"
+            "const rs = await Promise.all(cmds.map(cmd =>"
+            ' tools.exec_command({cmd, workdir: "/p"})));\n'
+            "for (const r of rs) text(r.output);\n)",
+        )
+
     return [
         LoopProbe(
             "loop.parse_jsonl",
@@ -2501,6 +2544,20 @@ def loop_probes(root: Path) -> list[LoopProbe]:
             "dataclass per index row per discovery; anything added inside "
             "this loop is paid once per Codex session, per run.",
             codex_db_rows,
+        ),
+        LoopProbe(
+            "loop.split_script",
+            "The shell splitter, which calls --command runs over every script "
+            "that mentions the command. It must go over a script once, taking "
+            "plain runs and heredoc bodies whole and not by the character.",
+            split_script,
+        ),
+        LoopProbe(
+            "loop.codex_scripts",
+            "Finding the scripts in a Codex exec call's JavaScript. One pass "
+            "makes the tokens and one reads them; a scan of the source per "
+            "command found would show here.",
+            codex_scripts,
         ),
     ]
 
