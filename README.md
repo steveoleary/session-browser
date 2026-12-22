@@ -346,7 +346,8 @@ holds the session (resuming or deleting it then asks first, or refuses; Codex's
 background server can hold one for a minute after you close it),
 `?` / `…` / `✗` its last turn was unanswered, stopped mid-tool-call, or
 cancelled, and `↺` the summary is Claude Code's own recap rather than the
-opening prompt.
+opening prompt. Deleting is refused as well when the session's agent is running
+and there is no telling what it has open; exit it and try again.
 
 ## Development
 
