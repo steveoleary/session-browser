@@ -1508,6 +1508,10 @@ def _rg_candidate_paths(
         "--no-ignore",
         "--hidden",
         "--text",
+        # The bytes as they are. Left to itself ripgrep takes a file that opens
+        # with FF FE or FE FF for UTF-16 and finds nothing in it, where the
+        # parser reads past two damaged bytes and finds the rest.
+        "--encoding=none",
         "--color=never",
         "--files-with-matches",
         "--null",

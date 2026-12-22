@@ -495,6 +495,13 @@ def _corpus(tmp_path) -> list[Session]:
         '{"type":"user","message":{"content":"an \\u0077\\u006f\\u006d\\u0062'
         '\\u0061\\u0074 in escapes, path a\\/b"}}\n'
     )
+    damaged = tmp_path / "damaged.jsonl"
+    # Opens with the two bytes that mark a file as UTF-16, which it is not.
+    # The parser reads past them; ripgrep left to itself reads all of it so.
+    damaged.write_bytes(
+        b"\xff\xfe\n"
+        b'{"type":"user","message":{"content":"a bandicoot past a bad line"}}\n'
+    )
     return [
         _claude(tmp_path, "plain", "the wombat appears", "noted, perf_budget.py"),
         _claude(tmp_path, "marked", "a `wom`**bat** in markers", "commit 3fbb4d0"),
@@ -503,6 +510,7 @@ def _corpus(tmp_path) -> list[Session]:
         _claude(tmp_path, "miss", "nothing relevant", "still nothing"),
         _claude(tmp_path, "tool", "run it", '{"command": "ls -la"}'),
         Session(id="escaped", provider="claude", content_path=str(escaped)),
+        Session(id="damaged", provider="claude", content_path=str(damaged)),
         Session(id="recap", provider="claude", content_path=str(recap)),
         Session(id="grok", provider="grok", content_path=str(grok)),
         Session(id="pi", provider="pi", content_path=str(pi)),
@@ -546,6 +554,7 @@ QUERIES = [
     "quokka census",  # only in a recap
     "numbat in a diff",  # only in a Grok tool output
     "recaps in /config",  # in the raw file, stripped from the entry
+    "bandicoot",  # only in a file that opens like UTF-16
 ]
 
 
@@ -654,6 +663,7 @@ class TestSearchAgreesWithTheStatelessPath:
         assert found("quokka census") == {"recap"}
         assert found("recaps in /config") == set()
         assert found("numbat in a diff") == {"grok"}
+        assert found("bandicoot") == {"damaged"}
 
     def test_the_words_wave_agrees_too(self, tmp_path, monkeypatch):
         sessions = _corpus(tmp_path)
