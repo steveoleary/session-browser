@@ -41,6 +41,7 @@ from .transcript import (
     TranscriptEntry,
     TranscriptUnreadable,
     _parse_ts,
+    cache_entries,
     canonical_id,
     codex_fork_base,
     codex_prefix_entries,
@@ -53,6 +54,7 @@ from .transcript import (
     load_transcript,
     make_snippet,
     normalize_match_text,
+    pi_skill_invocation,
     render_markdown,
     search_each,
     search_sessions,
@@ -571,6 +573,70 @@ that is itself a session id is still matched as text, with a warning.
 )
 
 
+_MESSAGES_TEXT_COLUMNS = ("timestamp", "id", "entry_index", "role", "text")
+_MESSAGE_KEYS = (
+    "id",
+    "provider",
+    "cwd",
+    "repository",
+    "subagent_kind",
+    "entry_index",
+    "role",
+    "timestamp",
+    "text",
+    "text_chars",
+)
+
+_MESSAGES_EPILOG = """Output contract:
+Default format: json. jsonl emits the envelope on line 1 with "messages"
+replaced by "records" (how many lines follow), then one message per line.
+{keys}
+{text}
+One record per transcript entry with one of the --role roles, from every
+session the filters keep, in order of time across all of them.
+The window is on the message, not the session. --since, --until, --after,
+--before and --around bound when each message was written, where every other
+command goes by a session's last activity: a session that began before the
+window or went on after it still gives what was said inside it. A message with
+no time of its own ("timestamp" null) is placed by its session's last activity,
+and a warning counts those.
+"user" is who a transcript says spoke, not always a person: in a subagent it is
+the agent that briefed it. "subagent_kind" says so on each record ("" is not a
+subagent, null a provider that does not tell), and --no-subagents leaves them
+out, for what a person typed.
+"entry_index" is the entry's place in its session: `get ID --entries N` has the
+conversation around it. "text" is the entry as get prints it, except that a Pi
+skill expansion, a whole skill file nobody typed, is "/skill:NAME" and what was
+typed after it. "text_chars" is its full length, clipped or not.
+With --output, stdout is output_confirmation; text output prints only "wrote".
+""".format(
+    text=_text_column_contract(
+        "messages",
+        _MESSAGES_TEXT_COLUMNS,
+        "Line breaks in the text become spaces; a missing time is '-'.",
+    ),
+    keys=_json_key_contract(
+        (
+            "envelope",
+            (
+                "roles",
+                "no_commands",
+                "clip",
+                "filters",
+                "messages",
+                "skipped",
+                "warnings",
+            ),
+        ),
+        ("filters", _FILTER_KEYS),
+        ("message", _MESSAGE_KEYS),
+        ("skipped", ("id", "error")),
+        ("output_confirmation", ("written", "records", "skipped", "warnings")),
+        *_ERROR_GROUPS,
+    ),
+)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="session-browser",
@@ -900,6 +966,61 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_calls.set_defaults(handler=cmd_calls)
 
+    p_messages = sub.add_parser(
+        "messages",
+        help="every message in a time window, across sessions: what was asked "
+        "for, when and where",
+        epilog=_MESSAGES_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_filter_args(p_messages, by_message=True)
+    p_messages.add_argument(
+        "--role",
+        action="append",
+        metavar="ROLE[,ROLE]",
+        help="whose messages (repeatable or comma-separated): user (default), "
+        "assistant, tool, system, or error (failed tool calls)",
+    )
+    p_messages.add_argument(
+        "--no-commands",
+        action="store_true",
+        help="leave out slash commands with nothing typed after them (/clear, "
+        "/effort) and what a command printed; one with arguments (/goal ...) is "
+        "a request, and stays",
+    )
+    p_messages.add_argument(
+        "--clip",
+        type=int,
+        metavar="N",
+        help="cap each message's text at N chars with an omission marker. "
+        "Default: 4000 to stdout, 0 (off) with --output; 0 disables",
+    )
+    p_messages.add_argument(
+        "--sort",
+        choices=["recent", "oldest"],
+        default="recent",
+        help="by message time: newest first (default), so that --limit N is the "
+        "latest N, or oldest first. --around does not change it",
+    )
+    p_messages.add_argument(
+        "--format",
+        choices=["json", "text", "jsonl"],
+        default="json",
+        help="output format (default: json); jsonl and text are one message per line",
+    )
+    p_messages.add_argument(
+        "--output",
+        type=_output_path,
+        help="write to this file instead of stdout; '-' means stdout, the same "
+        "as omitting the flag",
+    )
+    p_messages.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="allow replacing an existing output file",
+    )
+    p_messages.set_defaults(handler=cmd_messages)
+
     return parser
 
 
@@ -945,7 +1066,32 @@ def _ending_states(value: str) -> frozenset[str]:
     return frozenset(states)
 
 
-def _add_filter_args(p: argparse.ArgumentParser) -> None:
+# What the window flags mean to `messages`, which bounds the time of each
+# message where every other command bounds a session's last activity.
+_MESSAGE_WINDOW_HELP = {
+    "since": "only messages written at or after this: ISO 8601, today, "
+    "yesterday, or relative like -30m/-2h/-1d/-1w; a date-only value means from "
+    "the start of that day (today and yesterday: local midnight)",
+    "until": "only messages written at or before this; same forms as --since. A "
+    "date-only value includes that whole day. A session that went on after it "
+    "still gives what was said before it",
+    "after": "only messages written at or after this session's last activity, its "
+    "own left out. Same id forms as `get`, and found whatever the other filters "
+    "are. SESSION:ENTRY (claude:abc123:120, an entry_index from get or search) "
+    "starts when that entry was written instead, and then the session's own "
+    "later messages are in. With --since or --until as well, the tighter bound "
+    "wins; not combinable with --around",
+    "before": "only messages written no later than this session's last activity, "
+    "its own left out; or, for SESSION:ENTRY, than that entry, the session's own "
+    "earlier messages in. With --after, the span between the two",
+    "around": "only messages written within --window of this session's last "
+    "activity, on either side, its own left out (same id forms as `get`); not "
+    "combinable with --since/--until or --after/--before",
+}
+
+
+def _add_filter_args(p: argparse.ArgumentParser, *, by_message: bool = False) -> None:
+    window = _MESSAGE_WINDOW_HELP if by_message else {}
     # Validated rather than filtered with. An unknown value used to filter
     # every session out and exit 0, so `--provider claude-code` -- the
     # product's actual name, and a natural guess -- reported that there were
@@ -999,7 +1145,8 @@ def _add_filter_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--since",
         action=_Once,
-        help="lower bound on last activity (newest message, not "
+        help=window.get("since")
+        or "lower bound on last activity (newest message, not "
         "file mtime): ISO 8601, today, yesterday, or relative like "
         "-30m/-2h/-1d/-1w; a date-only value means from the "
         "start of that day (today and yesterday: local midnight). For what "
@@ -1008,7 +1155,8 @@ def _add_filter_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--until",
         action=_Once,
-        help="upper bound on last activity (newest message, not "
+        help=window.get("until")
+        or "upper bound on last activity (newest message, not "
         "file mtime): ISO 8601, today, yesterday, or relative like "
         "-30m/-2h/-1d/-1w; a date-only value includes that "
         "whole day",
@@ -1017,7 +1165,8 @@ def _add_filter_args(p: argparse.ArgumentParser) -> None:
         "--after",
         action=_Once,
         metavar="SESSION[:ENTRY]",
-        help="keep sessions whose last activity is at or after this "
+        help=window.get("after")
+        or "keep sessions whose last activity is at or after this "
         "session's, itself left out: whatever came later, on the same day "
         "too, which a date typed into --since can miss. Same id forms as "
         "`get`, and found whatever the other filters are. SESSION:ENTRY "
@@ -1031,7 +1180,8 @@ def _add_filter_args(p: argparse.ArgumentParser) -> None:
         "--before",
         action=_Once,
         metavar="SESSION[:ENTRY]",
-        help="keep sessions whose last activity is no later than this "
+        help=window.get("before")
+        or "keep sessions whose last activity is no later than this "
         "session's, or than the moment its ENTRY was written; itself left out "
         "either way. With --after, the span between the two",
     )
@@ -1039,7 +1189,8 @@ def _add_filter_args(p: argparse.ArgumentParser) -> None:
         "--around",
         action=_Once,
         metavar="SESSION",
-        help="temporal anchor: keep sessions whose last activity "
+        help=window.get("around")
+        or "temporal anchor: keep sessions whose last activity "
         "falls within --window of this session's (same id "
         "forms as `get`: provider:id, raw id, or a unique "
         "prefix); the anchor itself is excluded, results "
@@ -1230,6 +1381,11 @@ class _Bounds:
     # --after SESSION:ENTRY's anchor, when that session went on after the
     # entry: it is part of the answer, from the next entry on.
     after_entry: _Anchor | None = None
+    # `messages` puts the window on each message instead of on a session's
+    # last activity. --before SESSION:ENTRY's session is then part of the
+    # answer too, up to that entry, and is here rather than in leave_out.
+    by_message: bool = False
+    before_entry: _Anchor | None = None
 
     def holds(self, ts: datetime) -> bool:
         if self.lower is not None and ts < self.lower:
@@ -1238,9 +1394,56 @@ class _Bounds:
             return True
         return ts < self.upper if self.upper_exclusive else ts <= self.upper
 
+    def holds_message(self, s: Session, index: int, ts: datetime | None) -> bool:
+        """Whether entry *index* of *s*, written at *ts*, is in the window.
+
+        In a session an anchor names an entry of, that entry's place says
+        which side of it another is on, and not the two times: one record's
+        entries share a time, and an entry can be stamped before the one it
+        follows."""
+        after, before = self.after_entry, self.before_entry
+        if after is not None and s is after.session:
+            if index <= after.entry:
+                return False
+            ts = max(ts or after.time, after.time)
+        if before is not None and s is before.session:
+            if index >= before.entry:
+                return False
+            ts = min(ts or before.time, before.time)
+        if ts is None:
+            return self.lower is None and self.upper is None
+        return self.holds(ts)
+
+    def may_hold_a_message(self, s: Session) -> bool:
+        """False only when nothing in *s* can be in the window, so that its
+        transcript need not be read.
+
+        Last activity is the last thing said, which rules out what a person
+        or an agent wrote. The harness writes on after it -- a recap up to 77
+        minutes later, a tool's output -- in 64 of 332,000 entries here
+        (2026-12-22), but never after the file was last written."""
+        if any(a and s is a.session for a in (self.after_entry, self.before_entry)):
+            return True
+        start, end = _parse_ts(s.created_at), _session_time(s)
+        # The start to the second, which is all Grok gives an entry's time.
+        if self.upper and start and start.replace(microsecond=0) > self.upper:
+            return False
+        if self.lower is None or end is None or end >= self.lower:
+            return True
+        if s.provider == "opencode":  # one file for all, written all the time
+            return False
+        try:
+            return os.stat(s.content_path).st_mtime >= self.lower.timestamp()
+        except OSError:
+            return False
+
 
 def _resolve_bounds(
-    sessions: list[Session], args, warnings: list[str] | None = None
+    sessions: list[Session],
+    args,
+    warnings: list[str] | None = None,
+    *,
+    by_message: bool = False,
 ) -> _Bounds:
     """Turn the date and anchor flags into one window.
 
@@ -1286,7 +1489,9 @@ def _resolve_bounds(
                 "goes past the first or the last date there is",
                 code="invalid_window",
             ) from None
-        return _Bounds(lower, upper, leave_out=(anchor,), around=ts)
+        return _Bounds(
+            lower, upper, leave_out=(anchor,), around=ts, by_message=by_message
+        )
     if getattr(args, "window", None):
         raise CliError("--window requires --around", code="invalid_filter")
     # Each bound with the flag that set it, so that a window nothing can be
@@ -1294,7 +1499,7 @@ def _resolve_bounds(
     lows: list[tuple[datetime, str]] = []
     highs: list[tuple[datetime, bool, str]] = []
     leave_out: list[Session] = []
-    after_entry = None
+    after_entry = before_entry = None
     if args.since:
         lows.append((_parse_date(args.since, "--since"), f"--since {args.since}"))
     if after:
@@ -1310,7 +1515,10 @@ def _resolve_bounds(
     if before:
         anchor = _bound_anchor(sessions, before, "--before", "--until")
         highs.append((anchor.time, True, f"--before {before}"))
-        leave_out.append(anchor.session)
+        if by_message and anchor.entry is not None:
+            before_entry = anchor
+        else:
+            leave_out.append(anchor.session)
     # The tighter of each. At one instant the exclusive upper bound is the
     # tighter, and its False sorts first.
     lower, low_flag = max(lows, key=lambda b: b[0], default=(None, ""))
@@ -1318,7 +1526,13 @@ def _resolve_bounds(
         highs, key=lambda b: b[:2], default=(None, True, "")
     )
     bounds = _Bounds(
-        lower, upper, not inclusive, tuple(leave_out), after_entry=after_entry
+        lower,
+        upper,
+        not inclusive,
+        tuple(leave_out),
+        after_entry=after_entry,
+        by_message=by_message,
+        before_entry=before_entry,
     )
     if lower is not None and not bounds.holds(lower) and warnings is not None:
         # Anchors taken in the wrong order are the likely way here, and an
@@ -1557,7 +1771,9 @@ def apply_filters(
         bounds = _resolve_bounds(sessions, args, warnings)
     for anchor in bounds.leave_out:
         out = [s for s in out if s is not anchor]
-    if bounds.lower is not None or bounds.upper is not None:
+    if bounds.by_message:
+        out = [s for s in out if bounds.may_hold_a_message(s)]
+    elif bounds.lower is not None or bounds.upper is not None:
         kept = []
         missing_time = 0
         anchor = bounds.after_entry
@@ -1945,13 +2161,18 @@ def _clip_transcript(t: Transcript, clip: int) -> Transcript:
     changed = False
     for i, e in enumerate(entries):
         if len(e.text) > clip:
-            marker = (
-                f"\n… [clipped {len(e.text) - clip} chars — "
-                f"pass --clip 0 for the full entry]"
-            )
-            entries[i] = replace(e, text=e.text[:clip] + marker)
+            entries[i] = replace(e, text=_clip_entry(e.text, clip))
             changed = True
     return Transcript(t.session, entries, t.warnings) if changed else t
+
+
+def _clip_entry(text: str, clip: int) -> str:
+    if not clip or len(text) <= clip:
+        return text
+    return (
+        f"{text[:clip]}\n… [clipped {len(text) - clip} chars — "
+        f"pass --clip 0 for the full entry]"
+    )
 
 
 def _id_sample(ids: list[str], cap: int = 5) -> str:
@@ -3084,6 +3305,157 @@ def cmd_calls(args) -> int:
     return 0
 
 
+def cmd_messages(args) -> int:
+    roles = _parse_roles(args.role) or ["user"]
+    clip = _resolve_clip(args)
+    if args.output:
+        _check_writable(Path(args.output), args.overwrite)
+    warnings: list[str] = []
+    discovered = _discover(args)
+    bounds = _resolve_bounds(discovered, args, warnings, by_message=True)
+    candidates = apply_filters(
+        discovered, args, bounds=bounds, apply_limit=False, warnings=warnings
+    )
+    found, skipped = _messages_in(candidates, bounds, args, set(roles), warnings)
+    # Ties go by session and place, so that the order is the same every time.
+    found.sort(key=lambda m: (m[0], canonical_id(m[1]), m[2]))
+    if args.sort == "recent":
+        found.reverse()
+    if args.limit is not None:
+        if len(found) > args.limit >= 0:
+            warnings.append(
+                f"--limit {args.limit} kept {args.limit} of {len(found)} messages; "
+                "omit it for every one"
+            )
+        found = _limited(found, args.limit)
+    messages = []
+    for _, s, index, entry in found:
+        text = _as_typed(entry)
+        messages.append(
+            {
+                "id": canonical_id(s),
+                "provider": s.provider,
+                "cwd": s.cwd,
+                "repository": s.repository,
+                "subagent_kind": s.subagent_kind,
+                "entry_index": index,
+                "role": entry.role,
+                "timestamp": entry.timestamp or None,
+                "text": _clip_entry(text, clip),
+                "text_chars": len(text),
+            }
+        )
+    if args.format == "text":
+        content = "\n".join(
+            "\t".join(
+                (
+                    m["timestamp"] or "-",
+                    m["id"],
+                    str(m["entry_index"]),
+                    m["role"],
+                    " ".join(m["text"].split()),
+                )
+            )
+            for m in messages
+        )
+    else:
+        payload = {
+            "roles": roles,
+            "no_commands": args.no_commands,
+            "clip": clip,
+            "filters": _filters_dict(args),
+            "messages": messages,
+            "skipped": _skipped_list(skipped),
+            "warnings": warnings,
+        }
+        if args.format == "jsonl":
+            content = _jsonl(payload, "messages")
+        else:
+            content = json.dumps(payload, indent=2)
+    if args.output:
+        _write_text_atomic(Path(args.output), content and content + "\n")
+        confirmation = {
+            "written": args.output,
+            "records": len(messages),
+            "skipped": _skipped_list(skipped),
+            "warnings": warnings,
+        }
+        text = args.format == "text"
+        print(f"wrote {args.output}" if text else json.dumps(confirmation))
+    elif content:
+        print(content)
+    if args.format == "text":
+        if not messages:
+            print("no messages matched", file=sys.stderr)
+        _report_warnings_stderr(warnings)
+        _report_skipped_stderr(skipped)
+    return 0
+
+
+def _messages_in(
+    sessions: list[Session],
+    bounds: _Bounds,
+    args,
+    roles: set[str],
+    warnings: list[str],
+) -> tuple[list[tuple[datetime, Session, int, TranscriptEntry]], list]:
+    """The messages of *sessions* that the window and the roles keep, each
+    with the time that places it, and the sessions that could not be read.
+
+    Every entry of a session is loaded to keep a few of them. Reading only
+    the wanted entries' bytes, by the sizes in the cache's index, would halve
+    that: over 60 days, 1,097 cached sessions and 246 MB of text, 0.14 s for
+    0.28 s, in a command that takes 0.84 (2026-12-22). Not worth a second way
+    to read a session."""
+    found = []
+    skipped = []
+    untimed = unplaced = 0
+    cache_entries(sessions)
+    for s in sessions:
+        try:
+            entries = load_transcript(s).entries
+        except (TranscriptUnreadable, OSError) as exc:
+            skipped.append(SessionSearchResult(s, unreadable=True, warnings=[str(exc)]))
+            continue
+        for i, entry in enumerate(entries):
+            if not entry_matches_roles(entry, roles):
+                continue
+            said = _parse_ts(entry.timestamp)
+            when = said or _session_time(s)
+            if not bounds.holds_message(s, i, when):
+                unplaced += when is None
+                continue
+            if args.no_commands and is_command_noise(entry):
+                continue
+            untimed += said is None
+            found.append((when or _NO_TIME, s, i, entry))
+    if untimed:
+        warnings.append(
+            f"{untimed} message(s) have no time of their own and are placed by "
+            f"their session's last activity"
+        )
+    if unplaced:
+        warnings.append(
+            f"date filters excluded {unplaced} message(s) with no time, in a "
+            f"session with none either; they cannot be placed inside or outside "
+            f"the requested window"
+        )
+    return found, skipped
+
+
+_NO_TIME = datetime.min.replace(tzinfo=UTC)
+
+
+def _as_typed(entry: TranscriptEntry) -> str:
+    """*entry*'s text, less the skill file Pi puts in place of a command:
+    81% of all the user text in Pi's sessions here, and nobody typed it."""
+    skill = pi_skill_invocation(entry.text) if entry.role == "user" else None
+    if skill is None:
+        return entry.text
+    name, end = skill
+    return f"/skill:{name} {entry.text[end:].strip()}".rstrip()
+
+
 def _named_sessions(
     args, named: list[Session], warnings: list[str]
 ) -> tuple[list[Session], _Bounds]:
@@ -3756,7 +4128,7 @@ def _shorten_home(path: str) -> str:
 _INT_ARRAY_RE = re.compile(r"\[\n\s+-?\d+(?:,\n\s+-?\d+)*\n\s*\]")
 
 
-def _print_jsonl(payload: dict, records_key: str) -> None:
+def _jsonl(payload: dict, records_key: str) -> str:
     """The envelope on one line, then one record per line.
 
     Pretty-printed JSON is the wrong shape for the line tools agents reach
@@ -3769,7 +4141,11 @@ def _print_jsonl(payload: dict, records_key: str) -> None:
     """
     records = payload.pop(records_key)
     payload["records"] = len(records)
-    print("\n".join([json.dumps(payload), *(json.dumps(r) for r in records)]))
+    return "\n".join([json.dumps(payload), *(json.dumps(r) for r in records)])
+
+
+def _print_jsonl(payload: dict, records_key: str) -> None:
+    print(_jsonl(payload, records_key))
 
 
 def _compact_int_arrays(text: str) -> str:

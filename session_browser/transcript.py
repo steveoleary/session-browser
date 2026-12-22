@@ -2086,6 +2086,18 @@ def _ensure_entry_texts(
     return texts
 
 
+def cache_entries(sessions: list[Session]) -> None:
+    """Parse into the entry cache whichever of *sessions* it does not hold.
+
+    For a caller about to load many of them one by one: each load would parse
+    what it missed, but on one core, where this uses worker processes once
+    there are enough. Nothing to do with the cache off."""
+    if entry_cache.enabled():
+        _ensure_entry_texts(
+            sessions, [i for i, s in enumerate(sessions) if s.provider != "opencode"]
+        )
+
+
 # (phase, done, total), where phase is "scanning" while the prefilter is
 # ruling sessions out and "reading" while survivors are parsed. "parsing"
 # comes before both, and only when it has work: transcripts that are new or
