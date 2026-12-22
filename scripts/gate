@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+#
+# Everything CI runs, on this checkout as it stands, side by side: the suite, ruff
+# twice and the committed fixtures. About a minute.
+#
+#   scripts/gate          a line for each part, and all that a failing one said
+#
+# What it cannot answer for is the other platforms and Pythons CI has. Before that,
+# it brings .venv up to what uv.lock says, as CI does, since a dependency added in
+# another worktree is not in this one until somebody runs uv sync here.
+
+set -uo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+uv sync --locked --quiet || { printf 'GATE FAILED: uv sync --locked\n' >&2; exit 1; }
+bin=.venv/bin
+[ -d "$bin" ] || bin=.venv/Scripts  # where Windows has it
+
+logs="$(mktemp -d)"
+trap 'rm -rf "${logs:?}"' EXIT
+
+parts=(tests lint format fixtures)
+"$bin/python" -m pytest session_browser/ -q -n 6 --dist loadgroup > "$logs/tests" 2>&1 &
+pids=($!)
+"$bin/ruff" check . > "$logs/lint" 2>&1 &
+pids+=($!)
+"$bin/ruff" format --check . > "$logs/format" 2>&1 &
+pids+=($!)
+"$bin/python" -m session_browser.case_runner run > "$logs/fixtures" 2>&1 &
+pids+=($!)
+
+failed=0
+for i in "${!parts[@]}"; do
+  # Of the process itself: a status written to a file is one a later run can read.
+  if wait "${pids[$i]}"; then
+    printf 'ok    %-9s %s\n' "${parts[$i]}" "$(tail -n 1 "$logs/${parts[$i]}")"
+  else
+    failed=1
+    printf 'FAIL  %s\n' "${parts[$i]}"
+    cat "$logs/${parts[$i]}"
+  fi
+done
+
+if [ "$failed" -ne 0 ]; then
+  printf 'GATE FAILED\n'
+  exit 1
+fi
+printf 'GATE PASSED\n'

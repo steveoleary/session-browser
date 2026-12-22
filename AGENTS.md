@@ -22,16 +22,22 @@ drifts. Edit `AGENTS.md`.
 ## Running tests
 
 ```bash
+scripts/gate                                                # all that CI runs
 source .venv/bin/activate
-python -m pytest session_browser/ -q -n 6 --dist loadgroup
+python -m pytest session_browser/ -q -n 6 --dist loadgroup  # the suite alone
 ```
 
-The whole suite takes under a minute that way (2,400 tests, 2026-12-22).
-Without `-n` it runs one test at a time and takes several minutes, past an agent
-harness's default 2-minute command timeout, which kills it with exit 137 and no
-output. `--dist loadgroup` keeps `test_performance.py` on one worker; without it
-every worker that got a part of that file would measure the whole corpus again.
-For one file or one test, leave both off: starting the workers takes longer.
+Run `scripts/gate` before a push: the suite, ruff twice and the committed
+fixtures side by side, in about a minute, then GATE PASSED or what failed. It
+brings `.venv` up to `uv.lock` first; for the suite alone that is yours to do
+(`uv sync`).
+
+Without `-n` the suite (2,500 tests, 2026-12-22) runs one test at a time and
+takes several minutes, past an agent harness's default 2-minute command timeout,
+which kills it with exit 137 and no output. `--dist loadgroup` keeps
+`test_performance.py` on one worker; without it every worker that got a part of
+that file would measure the whole corpus again. For one file or one test, leave
+both off: starting the workers takes longer.
 
 ## Linting
 
