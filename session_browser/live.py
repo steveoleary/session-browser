@@ -117,15 +117,23 @@ def _windows_program(argv: list[str]) -> str:
     name less the ``.js``, and Pi's, which is a ``cli.js``, by its package:
     the one it is installed in, since a folder of that name further up is
     only where somebody keeps a checkout.
+
+    The script is the first argument that is no option, or one further on
+    that npm installed: an option can take a value of its own ahead of it
+    (``node --import tsx ...``).
     """
     from . import windows
 
     name = windows.program_name(argv[0])
-    if name in _INTERPRETERS:
-        script = next((a for a in argv[1:] if not a.startswith("-")), "")
+    if name not in _INTERPRETERS:
+        return name if name in _AGENTS else ""
+    first, *others = [a for a in argv[1:] if not a.startswith("-")] or [""]
+    for script in (first, *(a for a in others if _npm_package(a))):
         name = windows.program_name(script).removesuffix(".js")
         name = _PACKAGES.get(_npm_package(script), name)
-    return name if name in _AGENTS else ""
+        if name in _AGENTS:
+            return name
+    return ""
 
 
 def _npm_package(script: str) -> str:

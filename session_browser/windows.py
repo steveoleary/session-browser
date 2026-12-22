@@ -270,14 +270,21 @@ def pid_running(pid: int, begun_by: float | None = None) -> bool:
 def processes(wanted: Collection[str]) -> list[tuple[int, list[str]]]:
     """(pid, arguments) of every process whose program is one of *wanted*.
 
+    The first of them is the program's own file, whatever it was started as:
+    that is up to whoever started it, and one with a space in its path and no
+    quotes round it is cut at the space.
+
     One this user may not look into is listed under its program's name alone:
-    that it is running is known, and what it was told to do is not. Raises
-    OSError when the process table cannot be read at all.
+    that it is running is known, and what it was told to do is not. That is
+    another user's, or the system's, and so are the sessions it has open. A
+    process run as administrator says what it was told, and not where it runs
+    (of 247 on one machine, 148 of the system's and 11 of the user's own,
+    2026-12-22). Raises OSError when the process table cannot be read at all.
     """
     found = []
     for pid, exe in _process_names():
         if program_name(exe) in wanted:
-            found.append((pid, _arguments(pid) or [exe]))
+            found.append((pid, [exe, *_arguments(pid)[1:]]))
     return found
 
 

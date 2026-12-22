@@ -734,6 +734,11 @@ NPM = r"C:\Users\test\AppData\Roaming\npm\node_modules"
             "pi",
         ),
         ([r"C:\bun\bun.exe", r"C:\x\pi"], "pi"),
+        # An option's own value can stand ahead of the script. A folder that
+        # some other script is given is not one.
+        (["node", "--import", "tsx", NPM + r"\@x\pi-coding-agent\cli.js"], "pi"),
+        (["node", "-r", "./x.js", NPM + r"\@openai\codex\bin\codex.js"], "codex"),
+        (["node", "serve.js", "--root", r"C:\src\opencode"], ""),
         ([NODE, NPM + r"\frob\dist\cli.js"], ""),
         ([NODE], ""),
         ([r"C:\Windows\System32\cmd.exe", "/c", "codex.cmd"], ""),
@@ -815,6 +820,21 @@ class TestLiveOnWindows:
         del world.processes[8]
         fill_live(sessions)
         assert [s.live for s in sessions] == [False, False]
+
+    def test_a_program_is_its_file_whatever_it_was_started_as(self, world):
+        self._add(world, 8, "codex.exe", "cx resume cx-1")
+        # Windows runs a path with no quotes round it, cut at each space in turn.
+        self._add(world, 12, "pi.exe", r"C:\Program Files\pi\pi.exe --session p")
+        self._add(
+            world,
+            16,
+            "node.exe",
+            rf"C:\Program Files\nodejs\node.exe {NPM}\opencode-ai\bin\opencode -s o",
+        )
+        named = [("cx-1", "codex"), ("p", "pi"), ("o", "opencode")]
+        sessions = [self._session(sid, provider) for sid, provider in named]
+        fill_live(sessions)
+        assert [s.live for s in sessions] == [True, True, True]
 
     def test_a_codex_session_is_live_when_a_codex_has_its_rollout_open(self, world):
         # Codex runs its sessions in a daemon, whose arguments name none.
