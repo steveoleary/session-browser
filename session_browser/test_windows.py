@@ -16,16 +16,18 @@ import json
 import ntpath
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
 from datetime import UTC, datetime
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from unittest.mock import patch
 
 import pytest
 
-from session_browser import deletion, discovery, launch, live, windows
+from session_browser import deletion, discovery, launch, live, transcript, windows
 from session_browser.discovery import Session
 from session_browser.live import fill_live
 
@@ -671,3 +673,99 @@ def test_a_real_process_says_what_it_runs_and_where(tmp_path):
         child.kill()
         child.wait()
     assert child.pid not in dict(windows.processes({name}))
+
+
+# -- SQLite and ripgrep -------------------------------------------------------
+
+
+# Path.as_uri() is what the code calls; a pure path of the other platform, which
+# is what lets this run on either, has a deprecated one.
+@pytest.mark.filterwarnings("ignore:pathlib.PurePath.as_uri:DeprecationWarning")
+@pytest.mark.parametrize(
+    ("path", "uri"),
+    [
+        (
+            PureWindowsPath(r"C:\Users\test\.codex\state_5.sqlite"),
+            "file:///C:/Users/test/.codex/state_5.sqlite?mode=ro",
+        ),
+        (
+            PureWindowsPath(r"C:\Users\a b#1\x.db"),
+            "file:///C:/Users/a%20b%231/x.db?mode=ro",
+        ),
+        # A host in the URI is refused by SQLite; this is the same path.
+        (PureWindowsPath(r"\\srv\home\x.db"), "file:////srv/home/x.db?mode=ro"),
+        (PurePosixPath("/Users/test/x.db"), "file:///Users/test/x.db?mode=ro"),
+    ],
+)
+def test_a_database_is_named_as_sqlite_reads_it(path, uri):
+    assert discovery._readonly_uri(path) == uri
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no such file name on Windows")
+def test_an_opencode_database_is_read_from_any_home(tmp_path):
+    # The two readers in transcript.py built the URI by hand, so a home with
+    # one of these in its name was listed and then could not be opened.
+    db = tmp_path / "what? #1 100%25" / "opencode.db"
+    db.parent.mkdir()
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE message (id, session_id, data, time_created);
+        CREATE TABLE part (id, message_id, session_id, data, time_created);
+        INSERT INTO message VALUES ('m1', 'ses_a', '{"role": "user"}', 1);
+        INSERT INTO part VALUES
+            ('p1', 'm1', 'ses_a', '{"type": "text", "text": "a wombat"}', 1);
+        """
+    )
+    conn.close()
+    entries = list(transcript._parse_opencode(db, "ses_a"))
+    assert [e.text for e in entries] == ["a wombat"]
+    s = Session(id="ses_a", provider="opencode", content_path=str(db))
+    with patch.object(transcript, "_opencode_db_path", return_value=db):
+        (found,) = transcript.search_sessions([s], "wombat")
+    assert found.match_count == 1
+
+
+class TestArgvBatches:
+    def _names(self, n, prefix=""):
+        return [f"{prefix}{i:04d}.txt" for i in range(n)]
+
+    def test_a_windows_batch_fits_on_a_windows_command_line(self, monkeypatch):
+        monkeypatch.setattr(transcript.sys, "platform", "win32")
+        fixed = ["C:\\Program Files\\rg.exe", "--regexp", '(?i:"a b"|\\*)' * 50, "--"]
+        names = self._names(3000, "C:\\Users\\a b\\🦘\\")
+        batches = transcript._argv_batches(fixed, names)
+        assert [name for batch in batches for name in batch] == names
+        lengths = [
+            len(subprocess.list2cmdline([*fixed, *b]).encode("utf-16-le")) // 2
+            for b in batches
+        ]
+        assert max(lengths) <= 32_000
+        assert min(lengths[:-1]) > 31_900  # and none is cut much short
+
+    def test_a_query_too_long_to_pass_is_scanned_without_ripgrep(self, monkeypatch):
+        monkeypatch.setattr(transcript.sys, "platform", "win32")
+        fixed = ["rg", "--regexp", "x" * 32_000, "--"]
+        assert transcript._argv_batches(fixed, ["a.txt"]) is None
+
+    def test_elsewhere_a_whole_history_is_one_batch(self, monkeypatch):
+        monkeypatch.setattr(transcript.sys, "platform", "darwin")
+        # 49 bytes a name with its separator, as in the entry cache.
+        names = self._names(5000, "x" * 40)
+        assert transcript._argv_batches(["rg", "--"], names) == [names]
+        cut = transcript._argv_batches(["rg", "--"], names, most=512)
+        assert [len(b) for b in cut] == [512] * 9 + [392]
+
+    def test_no_names_is_no_batches(self):
+        assert transcript._argv_batches(["rg", "--"], []) == []
+
+
+def test_a_batch_file_is_no_ripgrep(monkeypatch):
+    # cmd.exe would run what follows the | in a pattern.
+    for found, used in (
+        (r"C:\npm\rg.CMD", None),
+        (r"C:\bin\rg.EXE", r"C:\bin\rg.EXE"),
+        (None, None),
+    ):
+        monkeypatch.setattr(transcript.shutil, "which", lambda _name, f=found: f)
+        assert transcript._ripgrep() == used

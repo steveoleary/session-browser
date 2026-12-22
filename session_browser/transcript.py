@@ -47,6 +47,7 @@ from session_browser.discovery import (
     _codex_injected,
     _epoch_ms_to_iso,
     _opencode_db_path,
+    _readonly_uri,
     claude_recap_text,
     codex_rollout_ids,
     codex_segment_key,
@@ -1416,6 +1417,65 @@ def _chain_may_match(
     return False
 
 
+def _ripgrep() -> str | None:
+    """ripgrep's path, or None where there is none to run.
+
+    A batch file standing in for it on Windows counts as none: cmd.exe would
+    take the ``|`` and ``%`` of a pattern for its own.
+    """
+    rg = shutil.which("rg")
+    if rg is not None and rg.lower().endswith((".cmd", ".bat")):
+        return None
+    return rg
+
+
+# The bytes of path one ripgrep invocation is given, comfortably below what
+# macOS and Linux take.
+_ARGV_BYTES = 256_000
+# Windows takes 32,767 characters for the whole command line, quotes and all.
+_WINDOWS_COMMAND_LINE = 32_000
+
+
+def _argv_batches(
+    fixed: list[str], names: Iterable[str], most: int = sys.maxsize
+) -> list[list[str]] | None:
+    """*names* cut into runs that each fit on a command line after *fixed*.
+
+    At most *most* to a run. None when a name does not fit even by itself,
+    which on Windows a long enough query can cause; the caller then scans
+    without ripgrep.
+    """
+    encoded: Callable = os.fsencode
+    beside = 1  # the separator
+    limit = _ARGV_BYTES
+    if sys.platform == "win32":
+        # In characters, of which UTF-16 has two for an emoji. A file name has
+        # no quote in it there, so quoting one adds its two and no more.
+        encoded = _utf16
+        beside = 3
+        limit = _WINDOWS_COMMAND_LINE - len(_utf16(subprocess.list2cmdline(fixed)))
+    batches: list[list[str]] = []
+    batch: list[str] = []
+    used = 0
+    for name in names:
+        size = len(encoded(name)) + beside
+        if batch and (len(batch) >= most or used + size > limit):
+            batches.append(batch)
+            batch, used = [], 0
+        if size > limit:
+            return None
+        batch.append(name)
+        used += size
+    if batch:
+        batches.append(batch)
+    return batches
+
+
+def _utf16(text: str) -> memoryview:
+    """*text* as Windows counts it, one item to a character."""
+    return memoryview(text.encode("utf-16-le", "surrogatepass")).cast("H")
+
+
 def _rg_candidate_paths(
     sessions: list[Session], needles: list[str]
 ) -> set[Path] | None:
@@ -1431,7 +1491,7 @@ def _rg_candidate_paths(
     ripgrep is intentionally only a candidate finder.  Canonical parsing still
     decides every result, count, offset, and entry index.
     """
-    rg = shutil.which("rg")
+    rg = _ripgrep()
     if rg is None:
         return None
     wanted = {
@@ -1441,20 +1501,6 @@ def _rg_candidate_paths(
     paths = sorted(wanted, key=os.fspath)
     if not paths:
         return set()
-    # Keep argv comfortably below platform limits on installations with many
-    # thousands of sessions.  A failed batch falls back for the whole scan.
-    batches: list[list[Path]] = []
-    batch: list[Path] = []
-    argv_bytes = 0
-    for path in paths:
-        size = len(os.fsencode(path)) + 1
-        if batch and (len(batch) >= 512 or argv_bytes + size > 256_000):
-            batches.append(batch)
-            batch, argv_bytes = [], 0
-        batch.append(path)
-        argv_bytes += size
-    if batch:
-        batches.append(batch)
 
     common = [
         rg,
@@ -1467,7 +1513,7 @@ def _rg_candidate_paths(
         "--null",
     ]
 
-    def scan(args: list[str], selected: list[Path]) -> set[Path] | None:
+    def scan(args: list[str], selected: list[str]) -> set[Path] | None:
         """Paths matched by one rg invocation; ``None`` means "fall back".
 
         Each invocation builds its own set instead of updating a shared one so
@@ -1478,7 +1524,7 @@ def _rg_candidate_paths(
         """
         try:
             proc = subprocess.run(
-                [*common, *args, "--", *map(os.fspath, selected)],
+                [*common, *args, "--", *selected],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 timeout=30,
@@ -1546,16 +1592,21 @@ def _rg_candidate_paths(
     # into scan_args would apply it to claude files too, and a claude file that
     # merely mentions output_text twice on a line would become a candidate and
     # be parsed canonically for nothing.
-    jobs: list[tuple[list[str], list[Path]]] = [
-        (scan_args, selected) for selected in batches
-    ]
-    for start in range(0, len(codex_paths), 512):
-        jobs.append(
-            (
-                ["--regexp", r"output_text[^\r\n]*output_text"],
-                codex_paths[start : start + 512],
-            )
+    #
+    # Both are cut to keep argv below the platform's limit on installations
+    # with many thousands of sessions.  A failed batch falls back for the
+    # whole scan.
+    jobs: list[tuple[list[str], list[str]]] = []
+    for args, wanted_by in (
+        (scan_args, paths),
+        (["--regexp", r"output_text[^\r\n]*output_text"], codex_paths),
+    ):
+        batches = _argv_batches(
+            [*common, *args, "--"], map(os.fspath, wanted_by), most=512
         )
+        if batches is None:
+            return None
+        jobs.extend((args, selected) for selected in batches)
 
     # Every job's paths and pattern are known before any of them runs and no
     # job reads another's output: the answer is the union of them all, and one
@@ -1637,7 +1688,7 @@ def _rg_entry_text_candidates(texts: list[str], needles: list[str]) -> set[str] 
     already normalized, which is scanned alongside. So a file this returns
     holds a real match, and a session is loaded only to report one.
     """
-    rg = shutil.which("rg")
+    rg = _ripgrep()
     if rg is None:
         return None
     if not texts:
@@ -1669,18 +1720,9 @@ def _rg_entry_text_candidates(texts: list[str], needles: list[str]) -> set[str] 
     inside = [t for t in texts if t.startswith(prefix)]
     if len(inside) != len(texts):
         return None  # not this cache's files; let the caller read them
-    batches: list[list[str]] = []
-    batch: list[str] = []
-    argv_bytes = 0
-    for path in inside:
-        relative = path[len(prefix) :]
-        size = len(os.fsencode(relative)) + 1
-        if batch and argv_bytes + size > 256_000:
-            batches.append(batch)
-            batch, argv_bytes = [], 0
-        batch.append(relative)
-        argv_bytes += size
-    batches.append(batch)
+    batches = _argv_batches(args, (path[len(prefix) :] for path in inside))
+    if batches is None:
+        return None
 
     def scan(selected: list[str]) -> set[str] | None:
         try:
@@ -2414,7 +2456,7 @@ def _search_opencode_bulk(
             for s in sessions
         ]
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3)
+        conn = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=3)
         try:
             scan_sids = sorted(by_sid)
             if needles is not None:
@@ -3287,7 +3329,7 @@ _OPENCODE_PREFILTER_SQL = (
 def _parse_opencode(db_path: Path, session_id: str) -> Iterator[TranscriptEntry]:
     """Read an opencode SQLite DB and yield transcript entries."""
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3)
+        conn = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=3)
         try:
             cur, schema = opencode_execute(
                 conn, _OPENCODE_SESSION_ROWS_SQL, (session_id,)

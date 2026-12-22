@@ -557,9 +557,15 @@ def _readonly_uri(path: Path) -> str:
 
     ``Path.as_uri()`` percent-encodes characters that would otherwise be
     interpreted as URI syntax (``?``, ``#``, spaces), so a home directory
-    with any of them in its name still opens correctly.
+    with any of them in its name still opens correctly. It also spells a
+    Windows path the one way SQLite reads: ``file:///C:/...``, never
+    ``file:C:\\...``. A network path has a host in its URI, which SQLite
+    refuses; with four slashes and no host it is the same path.
     """
-    return f"{path.as_uri()}?mode=ro"
+    uri = path.as_uri()
+    if not uri.startswith("file:///"):
+        uri = uri.replace("file://", "file:////", 1)
+    return f"{uri}?mode=ro"
 
 
 _CODEX_DB_TIMEOUT = 0.3  # seconds; a locked index is ~1.8s of file scan away

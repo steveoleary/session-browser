@@ -281,6 +281,7 @@ def instrumented(
     # Set while a rollout is read for its ending, on that thread only.
     reading_ending = threading.local()
     corpus_str = str(corpus)
+    corpus_uri = corpus.as_uri()
     # The entry cache sits inside the corpus home, and what is read back from
     # it is this package's own earlier work rather than the provider's files.
     # Counted apart, so "read less of the corpus" cannot be achieved on paper
@@ -299,7 +300,9 @@ def instrumented(
             # Containment, not a prefix test: SQLite is opened through a
             # read-only URI (``file:/path/to/db?mode=ro``), so the corpus path
             # sits in the middle of the string rather than at its start.
-            return corpus_str in str(target) and not in_cache(target)
+            # On Windows the URI spells that path differently as well.
+            named = str(target)
+            return (corpus_str in named or corpus_uri in named) and not in_cache(target)
         except (TypeError, ValueError):
             return False
 
@@ -353,7 +356,7 @@ def instrumented(
         return conn
 
     def counting_run(args, *rest, **kwargs):
-        if args and str(args[0]).endswith("rg"):
+        if args and Path(str(args[0])).stem == "rg":
             ledger.add("rg_subprocess_calls")
         return real_run(args, *rest, **kwargs)
 
