@@ -310,8 +310,8 @@ def processes_below(
 
 def program_name(path: str) -> str:
     """The bare name a program is known by: its file's, lowercased, less the
-    extension a program has on Windows and nowhere else, and less the platform
-    it was built for."""
+    extension a program has on Windows and nowhere else, as
+    :func:`live.bare_name` has it."""
     from .live import bare_name
 
     name = re.split(r"[\\/]", path)[-1].lower()

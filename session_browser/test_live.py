@@ -55,6 +55,7 @@ class TestProgram:
             # As Homebrew names the file its "codex" is a link to.
             (["/x/codex-aarch64-apple-darwin", "resume", "x"], "codex"),
             (["/x/codex-command-runner"], ""),
+            (["/x/OpenCode.app/Contents/Resources/opencode-cli"], "opencode"),
             (["/opt/homebrew/bin/grok"], ""),  # so is Grok's
             (["node", "/x/chrome-devtools-mcp/main.js"], ""),
             (["vim", "pi"], ""),
@@ -74,9 +75,10 @@ class TestProgram:
             ("codex-x86_64-un", "codex"),  # as much of it as Linux keeps
             ("codex-command-runner", "codex-command-runner"),
             ("codex", "codex"),
+            ("opencode-cli", "opencode"),  # the desktop app's
         ],
     )
-    def test_a_process_goes_by_its_name_less_what_it_was_built_for(self, listed, name):
+    def test_an_agent_is_known_by_other_names_of_its_file(self, listed, name):
         assert live.bare_name(listed) == name
 
 
