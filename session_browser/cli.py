@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .config import ConfigError, load_ignore
 from .discovery import (
@@ -32,7 +33,6 @@ from .discovery import (
 )
 from .live import fill_live
 from .resume import _filename_part
-from .shell_commands import ShellCommand, call_scripts, split_script
 from .transcript import (
     FILTER_ROLES,
     EntryMatch,
@@ -59,6 +59,9 @@ from .transcript import (
     session_to_dict,
     transcript_to_dict,
 )
+
+if TYPE_CHECKING:
+    from .shell_commands import ShellCommand
 
 _SESSION_KEYS = (
     "id",
@@ -3163,6 +3166,10 @@ def _commands_run(
 ) -> list[tuple[int, int | None, ShellCommand]]:
     """Every command in the *calls* that runs *invocation*, and whose own text
     contains *pattern*: (its call's entry index, its result's, the command)."""
+    # Here and not at the top: compiling the splitter's patterns takes 3 ms of
+    # the 60 it takes to import this module, and no other command needs it.
+    from .shell_commands import call_scripts, split_script
+
     wanted = normalize_match_text(pattern or "")
     scripts: list[tuple[int, str]] = []
     commands: list[list[ShellCommand]] = []

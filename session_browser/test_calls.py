@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 
 import pytest
 
@@ -221,6 +223,13 @@ class TestCommand:
     @pytest.mark.parametrize("name", ["", "  ", "/", "''"])
     def test_a_name_is_needed(self, cli, name):
         assert cli("--command", name, code=1)["code"] == "invalid_query"
+
+    def test_no_other_command_pays_for_the_splitter(self):
+        code = (
+            "import sys, session_browser.cli\n"
+            "sys.exit('session_browser.shell_commands' in sys.modules)"
+        )
+        assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
 
     def test_an_option_can_come_before_the_pattern(self, cli):
         payload = cli("--tool", "Read", "frob", "--errors")
