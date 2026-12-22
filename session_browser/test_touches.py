@@ -14,7 +14,7 @@ import pytest
 from session_browser import transcript
 from session_browser.cli import run_cli
 from session_browser.discovery import Session
-from session_browser.touches import PathFilter
+from session_browser.touches import _MOST_DIRS, PathFilter, _call_paths
 from session_browser.transcript import TranscriptEntry
 
 
@@ -213,6 +213,21 @@ class TestWhatDoesNot:
     def test_a_command_of_the_same_name(self):
         assert not touches(_bash("proj --help"), cwd="/Users/test")
         assert touches(_bash("ls proj"), cwd="/Users/test")
+
+    def test_a_call_that_goes_everywhere_is_not_read_from_everywhere(self):
+        """Each path from each directory is the two multiplied."""
+        n = 3 * _MOST_DIRS
+        files = "".join(f"*** Update File: f{i}\n" for i in range(n))
+        patch = "".join(f"cd /a{i}; " for i in range(n))
+        patch += f"apply_patch <<'EOF'\n*** Begin Patch\n{files}EOF"
+        run = 'await tools.exec_command({{cmd: "ls f{0}", workdir: "/a{0}"}});'
+        source = "".join(run.format(i) for i in range(n))
+        for entry in (_bash(patch), _call("exec", source)):
+            tool = entry.metadata["tool"]
+            given = _call_paths(tool, entry.text, "/")
+            named = [path.replace("\\", "/") for path, _ in given]
+            assert {"/a0", "/a0/f0", f"/a0/f{n - 1}", f"/a{n - 1}"} <= set(named)
+            assert len(named) < n * (_MOST_DIRS + 5)
 
     @pytest.mark.parametrize(
         "text", ["Bash(", 'Bash("proj")', 'Bash({"command": 7, "path": ["proj', "Bash"]

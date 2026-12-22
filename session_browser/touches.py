@@ -59,6 +59,12 @@ _POWERSHELL = str.maketrans("\\,", "/ ")
 _SPACE = re.compile(r"\s")
 _DECODER = json.JSONDecoder()
 
+# How many directories of one call its relative paths are read from. All of
+# them are read from each, so a script that goes to thousands would hold the
+# search up for as many readings of itself: 2,000 took 20 s. The most seen in
+# 149,611 calls was 4 (2026-12-22).
+_MOST_DIRS = 50
+
 
 class PathFilter:
     """``--touches PATH``. *path* is made absolute; it need not exist."""
@@ -234,13 +240,15 @@ def _call_paths(
                     yield from _patched(given, dirs[0])
     powershell = paths.flavour.sep == "\\" and tool not in _GIT_BASH
     scripts = call_scripts(tool, text)
-    for at in dict.fromkeys(dirs):
+    dirs = list(dict.fromkeys(dirs))
+    for at in dirs:
         yield at, False
+    for at in dirs[:_MOST_DIRS]:
         for script in scripts:
             words = script.translate(_POWERSHELL) if powershell else script
             if _PATCH in script:
                 # Where it had got to by the patch is not followed.
-                for where in script_dirs(words, at):
+                for where in script_dirs(words, at)[:_MOST_DIRS]:
                     yield from _patched(script, where)
             for path in script_paths(words, at):
                 yield path, True

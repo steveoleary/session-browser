@@ -919,8 +919,10 @@ def _ansi_char(m: re.Match[str]) -> str:
 # The paths a script names
 # ---------------------------------------------------------------------------
 
-# What a script goes to another directory with, in a POSIX shell and PowerShell.
-_GOES_TO = frozenset(("cd", "set-location"))
+# What a script goes to another directory with, in a POSIX shell and PowerShell,
+# and what it comes back with.
+_GOES_TO = frozenset(("cd", "set-location", "pushd", "push-location"))
+_COMES_BACK = frozenset(("popd", "pop-location"))
 
 
 def script_paths(script: str, cwd: str | None) -> Iterator[str]:
@@ -930,8 +932,9 @@ def script_paths(script: str, cwd: str | None) -> Iterator[str]:
     target, what a loop goes over, the value in ``--flag=x`` or ``ROOT=x``. So
     most of what comes out is no path at all (``/dir/--verbose``), and the
     caller looks for the one it wants. A relative word is read from *cwd*, or
-    from where a ``cd`` before it in the script went. Left out: a heredoc's
-    body, and the bare name of a command, which is looked up on PATH.
+    from where a ``cd`` before it in the script went, or git was told to go.
+    Left out: a heredoc's body, and the bare name of a command, which is looked
+    up on PATH.
     """
     reader = _WordReader(script, 0, cwd)
     reader.split()
@@ -963,6 +966,7 @@ class _WordReader(_Splitter):
         # These two are shared with the scripts found inside this one.
         self.words: list[tuple[str, str | None, bool]] = []
         self.stood = [cwd]
+        self.pushed: list[str | None] = []
 
     def _nested_script(self, script: str) -> _Splitter:
         inner = _WordReader(script, self.depth, self.where)
@@ -995,15 +999,36 @@ class _WordReader(_Splitter):
                 while self.words[at][0] != argv[0]:
                     at -= 1
                 del self.words[at]
-            if argv[0].lower() in _GOES_TO:
-                to = next((w for w in argv[1:] if w == "-" or w[:1] != "-"), "~")
+            name = argv[0].lower()
+            if name in _GOES_TO:
+                # On its own cd goes home, and pushd to a place not said here.
+                bare = "~"
+                if name[0] == "p":
+                    self.pushed.append(self.where)
+                    bare = "-"
+                to = next((w for w in argv[1:] if w == "-" or w[:1] != "-"), bare)
                 self.where = (
                     None
                     if to == "-"
                     else paths.resolve(to, self.where, at_home=self.at_home)
                 )
                 self.stood.append(self.where)
+            elif name in _COMES_BACK:
+                self.where = self.pushed.pop() if self.pushed else None
+            elif name == "git" and len(argv) > 3 and argv[1] == "-C":
+                self._read_from(argv[2], argv[3:])
         return fresh
+
+    def _read_from(self, directory: str, arguments: Sequence[str]) -> None:
+        """Have the *arguments* just read count from *directory*, as git's do
+        after a ``-C``. A redirect among them is the shell's, and stays."""
+        there = paths.resolve(directory, self.where, at_home=self.at_home)
+        at = len(self.words) - 1
+        for word in filter(None, reversed(arguments)):
+            while self.words[at][0] != word:
+                at -= 1
+            self.words[at] = (word, there, self.at_home)
+            at -= 1
 
 
 # ---------------------------------------------------------------------------

@@ -361,6 +361,13 @@ class TestScriptPaths:
             "n=$(cd /b && ls); cat proj/x",
             "bash -c 'cd /b'; cat proj/x",
             "bash <<EOF\ncat proj/x\nEOF",
+            "pushd proj && cat x",
+            "pushd /b; ls; popd; cat proj/x",
+            "pushd /b; pushd /c; popd; popd; cat proj/x",
+            "git -C proj add x",
+            "git -C ./proj add y x -v",
+            "git -C /b log > proj/x",  # the shell's, not git's
+            "git log -C proj/x",
         ],
     )
     def test_a_word_is_read_from_where_the_script_stood(self, script):
@@ -374,6 +381,10 @@ class TestScriptPaths:
             "cd /b && cat proj/x",
             "cd; cat proj/x",
             "cd - && cat proj/x",
+            "pushd /b && cat proj/x",
+            "pushd && cat proj/x",
+            "popd && cat proj/x",
+            "git -C /b add proj/x ''",
             "ssh box 'cat /a/proj/x'",
             "# /a/proj/x",
         ],
