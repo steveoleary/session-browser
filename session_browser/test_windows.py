@@ -502,6 +502,7 @@ def test_a_probe_that_cannot_run_costs_no_sessions(tmp_path, monkeypatch):
     _claude_transcript(tmp_path, "aaaa", _records(("user", "a wombat")))
     monkeypatch.setattr(discovery.sys, "platform", "win32")
     monkeypatch.setattr(ctypes, "WinDLL", None, raising=False)
+    windows._kernel32.cache_clear()  # on Windows an earlier test has loaded it
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     assert [(s.id, s.live) for s in discovery.scan_claude()] == [("aaaa", False)]
 
@@ -680,6 +681,7 @@ class TestLiveOnWindows:
 def test_live_marks_nothing_when_windows_cannot_be_asked(monkeypatch):
     monkeypatch.setattr(live.sys, "platform", "win32")
     monkeypatch.setattr(ctypes, "WinDLL", None, raising=False)
+    windows._kernel32.cache_clear()  # on Windows an earlier test has loaded it
     s = Session(id="cx-1", provider="codex")
     fill_live([s])
     assert s.live is None

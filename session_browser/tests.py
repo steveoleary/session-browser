@@ -2987,7 +2987,7 @@ class TestKeyBindings:
         assert calls == [
             (
                 ("claude", "root", "/tmp/proj"),
-                {"content_path": "/h/.claude/projects/-p/root.jsonl"},
+                {"content_path": str(Path("/h/.claude/projects/-p/root.jsonl"))},
             )
         ]
 
