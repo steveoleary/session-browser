@@ -41,15 +41,24 @@ RESUME_PATTERNS: dict[str, str] = {
 # Claude Code's --permission-mode choices (2.1.331), plus "default": no
 # longer listed, still accepted, and what it records for a session started
 # with no mode. A value outside these is a mode this list has not met, and is
-# left out rather than handed to a CLI that would refuse to start.
-_CLAUDE_MODES = frozenset(
-    {"acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "manual", "plan"}
+# left out rather than handed to a CLI that would refuse to start. Tuples, not
+# sets: what a transcript records can be an object, and asking whether a set
+# holds one is an error.
+_CLAUDE_MODES = (
+    "acceptEdits",
+    "auto",
+    "bypassPermissions",
+    "default",
+    "dontAsk",
+    "manual",
+    "plan",
 )
-# Codex's --ask-for-approval and --sandbox choices (0.172.0). Older sessions
+# Codex's --ask-for-approval and --sandbox choices (0.179.0). Older sessions
 # can record approval policies this CLI no longer takes ("untrusted",
-# "on-failure"); those are left out for the same reason.
-_CODEX_APPROVALS = frozenset({"on-request", "never"})
-_CODEX_SANDBOXES = frozenset({"read-only", "workspace-write", "danger-full-access"})
+# "on-failure"), and newer ones a policy per kind of request ("granular"),
+# which only its config can say; those are left out for the same reason.
+_CODEX_APPROVALS = ("on-request", "never")
+_CODEX_SANDBOXES = ("read-only", "workspace-write", "danger-full-access")
 
 
 def resume_target(session) -> tuple[str, str]:

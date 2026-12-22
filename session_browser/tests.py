@@ -211,10 +211,9 @@ class TestResumeMode:
         )
         assert resume_flags("claude", path) == ("--permission-mode", "plan")
 
-    def test_a_mode_this_cli_does_not_take_is_left_out(self, tmp_path):
-        path = _claude_mode_transcript(
-            tmp_path / "s1.jsonl", _permission_mode("someFutureMode")
-        )
+    @pytest.mark.parametrize("mode", ["someFutureMode", {"some": "object"}])
+    def test_a_mode_this_cli_does_not_take_is_left_out(self, tmp_path, mode):
+        path = _claude_mode_transcript(tmp_path / "s1.jsonl", _permission_mode(mode))
         assert resume_flags("claude", path) == ()
 
     def test_an_unreadable_transcript_means_no_mode_flag(self, tmp_path):
@@ -241,11 +240,18 @@ class TestResumeMode:
             "codex resume --sandbox workspace-write --ask-for-approval on-request t1"
         )
 
-    def test_codex_policy_this_cli_dropped_is_left_out(self, tmp_path):
+    @pytest.mark.parametrize(
+        "approval", ["untrusted", {"granular": {"rules": False}}, ["never"]]
+    )
+    def test_codex_policy_this_cli_does_not_take_is_left_out(self, tmp_path, approval):
         path = _codex_mode_rollout(
-            tmp_path / "r.jsonl", "untrusted", {"type": "read-only"}
+            tmp_path / "r.jsonl", approval, {"type": "read-only"}
         )
         assert resume_flags("codex", path) == ("--sandbox", "read-only")
+
+    def test_codex_sandbox_this_cli_does_not_take_is_left_out(self, tmp_path):
+        path = _codex_mode_rollout(tmp_path / "r.jsonl", "never", {"type": {"a": 1}})
+        assert resume_flags("codex", path) == ("--ask-for-approval", "never")
 
     def test_codex_compressed_rollout_is_read(self, tmp_path):
         plain = tmp_path / "r.jsonl"
