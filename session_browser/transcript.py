@@ -33,13 +33,14 @@ from concurrent.futures import (
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import lru_cache
-from itertools import accumulate
+from itertools import accumulate, groupby
 from itertools import count as _count
+from operator import itemgetter
 from pathlib import Path
 
 from session_browser import compressed, entry_cache
 from session_browser.discovery import (
-    OPENCODE_V2,
+    OPENCODE_V1,
     Session,
     _claude_command_output,
     _claude_summary,
@@ -2356,12 +2357,12 @@ def _search_opencode_bulk(
     """Read-only bulk scan for all selected opencode sessions, streamed and
     grouped per session; rows and parsing match _parse_opencode exactly.
 
-    For prefilter-safe queries a first thin pass streams only the raw part
-    JSON (no join, no ordering — the ordered message×part join materializes
-    the whole corpus and dominates the scan): the same raw-vs-canonical
-    safety argument as for files says a session none of whose raw part JSON
-    can contain a needle cannot match, so only surviving sessions pay for
-    the ordered join and canonical parse."""
+    For prefilter-safe queries a first thin pass streams only the raw JSON
+    that entries are made from (no join, no ordering — the ordered
+    message×part join materializes the whole corpus and dominates the scan):
+    the same raw-vs-canonical safety argument as for files says a session
+    none of whose raw JSON can contain a needle cannot match, so only
+    surviving sessions pay for the ordered join and canonical parse."""
     by_sid: dict[str, list[int]] = {}
     for i, s in enumerate(sessions):
         by_sid.setdefault(s.id, []).append(i)
@@ -2371,11 +2372,7 @@ def _search_opencode_bulk(
     schema = 0  # learnt from the first statement; see opencode_execute
 
     def emit(sid: str, rows: list[tuple]) -> None:
-        to_entries = (
-            _opencode_v2_entries_from_rows
-            if schema == OPENCODE_V2
-            else _opencode_entries_from_rows
-        )
+        to_entries = _opencode_reader(schema)
         for i in by_sid.get(sid, ()):
             results[i] = _search_entries(
                 sessions[i],
@@ -2434,12 +2431,13 @@ def _search_opencode_bulk(
 
                 cur_sid: str | None = None
                 rows: list[tuple] = []
-                for sid, mid, mdata, pdata in cur:
+                for row in cur:
+                    sid = row[0]
                     if sid != cur_sid:
                         if cur_sid is not None:
                             emit_counted(cur_sid, rows)
                         cur_sid, rows = sid, []
-                    rows.append((mid, mdata, pdata))
+                    rows.append(row)
                 if cur_sid is not None:
                     emit_counted(cur_sid, rows)
         finally:
@@ -3195,46 +3193,66 @@ def _parse_entries(session: Session, warnings: list[str]) -> Iterator[Transcript
 # ---------------------------------------------------------------------------
 
 
-_OPENCODE_SESSION_ROWS_SQL = (
+# One row per piece of a message, in reading order, for one session or many:
+# (session_id, message id, message JSON, piece JSON, ...). One text per schema
+# serves both, so the single-session parse and the bulk search cannot come to
+# read different rows. See opencode_execute for the three forms.
+#
+# v2 orders by seq, the order OpenCode itself replays messages in (unique per
+# session), and adds the row's type, which v1 keeps in the JSON as a role.
+# Reasoning is left out of the join because it never becomes an entry and is
+# nearly a fifth of the bytes (6.0 of 32.6 MB of parts, 2026-12-22); it is
+# left out of the prefilter below for the same reason, and both have to agree.
+_OPENCODE_ROWS_SQL = (
     (
-        "SELECT m.id, m.data, p.data "
+        "SELECT m.session_id, m.id, m.data, p.data "
         "FROM message m "
         "LEFT JOIN part p ON p.message_id = m.id "
-        "WHERE m.session_id = ? "
-        "ORDER BY m.time_created, m.id, p.time_created, p.id"
+        "WHERE m.session_id {sessions} "
+        "ORDER BY m.session_id, m.time_created, m.id, p.time_created, p.id"
     ),
-    # v2: one row per message, every piece inside its JSON. seq is the order
-    # OpenCode itself replays them in (unique per session).
-    "SELECT type, data FROM session_message WHERE session_id = ? ORDER BY seq",
+    (
+        "SELECT m.session_id, m.id, m.data, p.data, m.type "
+        "FROM session_message m "
+        "LEFT JOIN session_part p "
+        "  ON p.message_id = m.id AND p.type <> 'reasoning' "
+        "WHERE m.session_id {sessions} "
+        "ORDER BY m.session_id, m.seq, p.ordinal"
+    ),
+    (
+        "SELECT session_id, id, data, NULL, type "
+        "FROM session_message "
+        "WHERE session_id {sessions} "
+        "ORDER BY session_id, seq"
+    ),
+)
+_OPENCODE_SESSION_ROWS_SQL = tuple(
+    sql.format(sessions="= ?") for sql in _OPENCODE_ROWS_SQL
+)
+_OPENCODE_BULK_ROWS_SQL = tuple(
+    sql.format(sessions="IN (SELECT value FROM json_each(?))")
+    for sql in _OPENCODE_ROWS_SQL
 )
 
-# The bulk search's two statements. The prefilter streams raw JSON only, with
-# no join and no ordering; the canonical one is grouped by session.
+# The bulk search's first statement: raw JSON only, with no join and no
+# ordering. It has to see everything the parse can turn into an entry, so on
+# v2 that is both tables, still in one statement and one pass over each.
 _OPENCODE_PREFILTER_SQL = (
     (
         "SELECT session_id, CAST(data AS BLOB) FROM part "
         "WHERE session_id IN (SELECT value FROM json_each(?))"
     ),
     (
+        "WITH wanted(id) AS (SELECT value FROM json_each(?)) "
+        "SELECT session_id, CAST(data AS BLOB) FROM session_message "
+        "WHERE session_id IN (SELECT id FROM wanted) "
+        "UNION ALL "
+        "SELECT session_id, CAST(data AS BLOB) FROM session_part "
+        "WHERE session_id IN (SELECT id FROM wanted) AND type <> 'reasoning'"
+    ),
+    (
         "SELECT session_id, CAST(data AS BLOB) FROM session_message "
         "WHERE session_id IN (SELECT value FROM json_each(?))"
-    ),
-)
-_OPENCODE_BULK_ROWS_SQL = (
-    (
-        "SELECT m.session_id, m.id, m.data, p.data "
-        "FROM message m "
-        "LEFT JOIN part p ON p.message_id = m.id "
-        "WHERE m.session_id IN (SELECT value FROM json_each(?)) "
-        "ORDER BY m.session_id, m.time_created, m.id, "
-        "p.time_created, p.id"
-    ),
-    # The NULL keeps the row the same width as v1's, so one grouping loop
-    # serves both; the v2 converter ignores it.
-    (
-        "SELECT session_id, type, data, NULL FROM session_message "
-        "WHERE session_id IN (SELECT value FROM json_each(?)) "
-        "ORDER BY session_id, seq"
     ),
 )
 
@@ -3252,19 +3270,23 @@ def _parse_opencode(db_path: Path, session_id: str) -> Iterator[TranscriptEntry]
             conn.close()
     except sqlite3.Error as exc:
         raise TranscriptUnreadable(f"opencode database error: {exc}") from exc
-    if schema == OPENCODE_V2:
-        yield from _opencode_v2_entries_from_rows(rows)
-    else:
-        yield from _opencode_entries_from_rows(rows)
+    yield from _opencode_reader(schema)(rows)
+
+
+def _opencode_reader(schema: int) -> Callable[[Iterable[tuple]], Iterator]:
+    """What turns the rows of *schema* into entries."""
+    if schema == OPENCODE_V1:
+        return _opencode_entries_from_rows
+    return _opencode_v2_entries_from_rows
 
 
 def _opencode_entries_from_rows(
     rows: Iterable[tuple],
 ) -> Iterator[TranscriptEntry]:
-    """Yield entries from (msg_id, msg_data, part_data) rows of one session,
+    """Yield entries from the v1 rows of one session (_OPENCODE_ROWS_SQL),
     already ordered by message then part time/id."""
     seen_msg, role = None, ""
-    for msg_id, msg_data, part_data in rows:
+    for _sid, msg_id, msg_data, part_data in rows:
         if msg_id != seen_msg:
             seen_msg = msg_id
             try:
@@ -3317,50 +3339,65 @@ def _opencode_part_entry(raw: str, msg_role: str) -> TranscriptEntry | None:
 def _opencode_v2_entries_from_rows(
     rows: Iterable[tuple],
 ) -> Iterator[TranscriptEntry]:
-    """Yield entries from (type, data, ...) session_message rows of one v2
-    session, already in seq order.
+    """Yield entries from the v2 rows of one session (_OPENCODE_ROWS_SQL),
+    already in seq order and then piece order.
 
-    A user row carries its prompt as ``text``. An assistant row carries an
-    ordered ``content`` list of the same kinds of piece v1 stored as parts:
-    ``text``, ``tool`` and ``reasoning``. Rows of any other type (``idle``,
-    which closes a turn with its outcome, and whatever a later release adds)
-    are bookkeeping and yield nothing, as v1's step-start/step-finish do --
-    except a background subagent's result (see _opencode_v2_synthetic_entry).
+    A user row carries its prompt as ``text``. An assistant row's pieces are
+    the kinds v1 stored as parts: ``text``, ``tool`` and ``reasoning``. Each is
+    a session_part row, or, in a message written before that table existed, an
+    item of the message's own ``content`` list. One database holds both kinds
+    of message, since the migration left the old ones as they were: of 1,370
+    assistant messages here 1,265 had rows and an empty list, 26 a list and no
+    rows, 79 neither and none both (2.6.6, 2026-12-22). A message that ever has
+    both is read from its rows, the newer of the two places.
+
+    Rows of any other type (``idle``, which closes a turn with its outcome,
+    and whatever a later release adds) are bookkeeping and yield nothing, as
+    v1's step-start/step-finish do -- except a background subagent's result
+    (see _opencode_v2_synthetic_entry).
     """
-    for mtype, data, *_ in rows:
-        if mtype != "user" and mtype != "assistant":
-            # Tested only once a row is neither of the two that carry the
-            # conversation, so they pay nothing for it.
-            if mtype == "synthetic":
-                entry = _opencode_v2_synthetic_entry(data)
-                if entry is not None:
-                    yield entry
+    for _mid, group in groupby(rows, key=itemgetter(1)):
+        # A row per piece, each repeating its message, whose JSON is decoded
+        # once here whatever the number of pieces.
+        pieces = list(group)
+        _sid, _mid, data, first_piece, mtype = pieces[0]
+        if mtype not in ("user", "assistant", "synthetic"):
             continue
-        try:
-            msg = json.loads(data)
-        except (json.JSONDecodeError, TypeError):
-            continue
-        if not isinstance(msg, dict):
-            continue
-        if mtype == "user":
+        msg = _opencode_json(data) or {}
+        if mtype == "assistant":
+            content = (
+                msg.get("content")
+                if first_piece is None
+                else [_opencode_json(row[3]) for row in pieces]
+            )
+            for piece in content if isinstance(content, list) else ():
+                if isinstance(piece, dict):
+                    entry = _opencode_v2_piece_entry(piece)
+                    if entry is not None:
+                        yield entry
+        elif mtype == "user":
             text = msg.get("text")
             if isinstance(text, str) and text:
                 yield TranscriptEntry("user", text)
-            continue
-        content = msg.get("content")
-        if not isinstance(content, list):
-            continue
-        for piece in content:
-            if isinstance(piece, dict):
-                entry = _opencode_v2_piece_entry(piece)
-                if entry is not None:
-                    yield entry
+        else:
+            entry = _opencode_v2_synthetic_entry(msg)
+            if entry is not None:
+                yield entry
+
+
+def _opencode_json(raw) -> dict | None:
+    """The JSON object in a row's ``data``, or None if it does not hold one."""
+    try:
+        obj = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    return obj if isinstance(obj, dict) else None
 
 
 _OPENCODE_SUBAGENT_RESULT = {"kind": "injected", "subtype": "task_notification"}
 
 
-def _opencode_v2_synthetic_entry(data) -> TranscriptEntry | None:
+def _opencode_v2_synthetic_entry(msg: dict) -> TranscriptEntry | None:
     """A background subagent's result, as the parent received it.
 
     OpenCode 2.3's subagent tool returns at once ("working in the background")
@@ -3376,12 +3413,6 @@ def _opencode_v2_synthetic_entry(data) -> TranscriptEntry | None:
     was all there was to see (2026-11-14), and another source could mean
     anything.
     """
-    try:
-        msg = json.loads(data)
-    except (json.JSONDecodeError, TypeError):
-        return None
-    if not isinstance(msg, dict):
-        return None
     meta = msg.get("metadata")
     text = msg.get("text")
     if not isinstance(meta, dict) or meta.get("source") != "subagent":

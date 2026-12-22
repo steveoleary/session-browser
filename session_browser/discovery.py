@@ -1504,11 +1504,17 @@ def _opencode_db_path() -> Path:
 
 # OpenCode keeps its sessions in one SQLite file whose schema changed at v2.
 # v1 has session / message / part, a part row per piece of a message. v2 (2.x,
-# installed from opencode.ai/v2) has session_v2 / session_message, one row per
-# message with every piece inside its JSON, and none of the v1 tables. The two
-# carry the same facts for discovery under different table names, so each
-# statement here comes as a (v1, v2) pair and opencode_execute picks one.
-OPENCODE_V1, OPENCODE_V2 = 1, 2
+# installed from opencode.ai/v2) has session_v2 / session_message and none of
+# the v1 tables. The two carry the same facts for discovery under different
+# table names, so each statement here comes as a (v1, v2) pair and
+# opencode_execute picks one.
+#
+# 2.0 kept every piece of a message inside its JSON. A later 2.x added
+# session_part, a row per piece again, and leaves the message's own list empty
+# (seen in 2.6.6, 2026-12-22, beside older messages that still have theirs).
+# A statement that reads the pieces therefore has a third form, for a v2
+# database from before that table.
+OPENCODE_V1, OPENCODE_V2, OPENCODE_V2_INLINE = 1, 2, 3
 
 # Same columns from v2. fork_session_id (a fork, not a spawn) is left out on
 # purpose: reading it as parent_id would file a fork as a subagent.
@@ -1577,31 +1583,39 @@ _OPENCODE_ENDINGS = {"succeeded": COMPLETED, "interrupted": INTERRUPTED}
 
 def opencode_execute(
     conn: sqlite3.Connection,
-    sql: tuple[str, str],
+    sql: tuple[str, ...],
     params: tuple = (),
     schema: int = 0,
 ) -> tuple[sqlite3.Cursor, int]:
     """Run the statement of *sql* matching the database's schema.
 
+    *sql* is (v1, v2), or (v1, v2, v2 before session_part) for a statement
+    that reads the pieces of a message; the schema returned is the one whose
+    form ran.
+
     *schema* is what an earlier call on this connection returned, or 0 when
-    nothing is known yet. Unknown tries v1 first and falls back to v2 only on
-    a missing table, so a v1 database runs exactly the statements it always
-    did. The failed attempt costs nothing measurable on a v2 one: SQLite
-    rejects it while preparing, before any row is read, which is also why the
-    perf gate's statement counter (a trace callback) never sees it.
+    nothing is known yet. Unknown tries v1 first and falls back to the next
+    form only on a missing table, so a v1 database runs exactly the statements
+    it always did. A failed attempt costs nothing measurable: SQLite rejects
+    it while preparing, before any row is read, which is also why the perf
+    gate's statement counter (a trace callback) never sees it.
 
     A database carrying both sets of tables mid-migration reads as v1. OpenCode
     replaces the v1 tables rather than keeping both, so that is a transient
     state, and v1 is what it held until the migration finished.
     """
-    if schema == OPENCODE_V2:
-        return conn.execute(sql[1], params), OPENCODE_V2
-    try:
-        return conn.execute(sql[0], params), OPENCODE_V1
-    except sqlite3.OperationalError as exc:
-        if schema or "no such table" not in str(exc):
-            raise
-    return conn.execute(sql[1], params), OPENCODE_V2
+    form = min(schema or OPENCODE_V1, len(sql))
+    while True:
+        try:
+            return conn.execute(sql[form - 1], params), form
+        except sqlite3.OperationalError as exc:
+            if (
+                schema == OPENCODE_V1
+                or form == len(sql)
+                or "no such table" not in str(exc)
+            ):
+                raise
+        form += 1
 
 
 def _pi_model(record: dict) -> str | None:

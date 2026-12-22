@@ -2069,13 +2069,23 @@ class TestOpencodeParser:
         assert t.warnings == []
 
 
-def make_opencode_v2_db(home: Path, sessions: dict[str, dict]) -> Path:
+# When the first message of a make_opencode_v2_db session was written. Each
+# message is a second after the last, and each piece of one 10 ms after that.
+OC_T0 = 1792348000000
+
+
+def make_opencode_v2_db(
+    home: Path, sessions: dict[str, dict], *, part_table: bool = False
+) -> Path:
     """An OpenCode v2 database: session_v2 + session_message, no v1 tables.
 
     *sessions* maps an id to ``{"messages": [(type, data), ...]}`` plus any
     session_v2 column to override (title, parent_id, fork_session_id, agent).
     The columns are the subset of the real 2.x schema that discovery reads;
     a real database carries thirty more, none of them consulted.
+
+    With *part_table* it is a database that also has session_part, and a
+    message may be ``(type, data, [piece, ...])``, each piece a row there.
     """
     db_path = home / ".local" / "share" / "opencode" / "opencode.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2096,6 +2106,13 @@ def make_opencode_v2_db(home: Path, sessions: dict[str, dict]) -> Path:
         "NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created "
         "INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL)"
     )
+    if part_table:
+        conn.execute(
+            "CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT "
+            "NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, "
+            "time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, "
+            "data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal))"
+        )
     conn.execute(
         "INSERT INTO project VALUES ('p1', '/Users/test/proj', NULL, 1, 1, '[]')"
     )
@@ -2111,17 +2128,32 @@ def make_opencode_v2_db(home: Path, sessions: dict[str, dict]) -> Path:
                 f"slug-{n}",
                 spec.get("title", f"title {sid}"),
                 spec.get("agent", "build"),
-                1792348000000 + n,
-                1792348100000 + n,
+                OC_T0 + n,
+                OC_T0 + 100000 + n,
             ),
         )
         # Out of seq order on purpose: seq, not rowid, is the order.
         msgs = list(enumerate(spec.get("messages", []), start=1))
-        for seq, (mtype, data) in reversed(msgs):
+        for seq, (mtype, data, *parts) in reversed(msgs):
+            mid, at = f"{sid}-{seq}", OC_T0 + seq * 1000
             conn.execute(
                 "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (f"{sid}-{seq}", sid, mtype, seq, seq, seq, json.dumps(data)),
+                (mid, sid, mtype, seq, at, at, json.dumps(data)),
             )
+            for ordinal, piece in reversed(list(enumerate(*parts or [()]))):
+                conn.execute(
+                    "INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        mid,
+                        sid,
+                        ordinal,
+                        piece["type"],
+                        piece.get("id"),
+                        at + ordinal * 10,
+                        at + ordinal * 10 + 5,
+                        json.dumps(piece),
+                    ),
+                )
     conn.commit()
     conn.close()
     return db_path
@@ -2169,6 +2201,47 @@ V2_TURN = [
     ),
     ("idle", {"time": {"created": 9}, "outcome": "succeeded"}),
 ]
+
+
+# A later 2.x keeps the pieces of a message as session_part rows, and the
+# messages written before that as they were: both kinds in one database.
+V2_MIXED = [
+    ("user", {"text": "count the wombats"}),
+    ("assistant", {"content": [{"type": "text", "text": "an old reply"}]}),
+    ("user", {"text": "and now"}),
+    (
+        "assistant",
+        {"content": []},
+        [
+            {"type": "reasoning", "text": "SECRET-REASONING quokka"},
+            {"type": "text", "text": "looking for a numbat"},
+            _v2_tool(
+                "read",
+                "completed",
+                input={"path": "pen.txt"},
+                content=[{"type": "text", "text": "three bilbies"}],
+            ),
+            {"type": "text", "text": "there are three"},
+        ],
+    ),
+    # Never seen, and the rule if it ever is: the rows win.
+    (
+        "assistant",
+        {"content": [{"type": "text", "text": "a stale list"}]},
+        [{"type": "text", "text": "the rows"}],
+    ),
+    # A turn that failed before it said anything has neither.
+    ("assistant", {"content": []}),
+]
+
+
+def _v2_rows(messages) -> list[tuple]:
+    """(type, data) messages as _OPENCODE_ROWS_SQL reads them from a v2
+    database with no part rows; data that is a string is taken as it is."""
+    return [
+        ("ses_1", f"m{n}", d if isinstance(d, str) else json.dumps(d), None, mtype)
+        for n, (mtype, d) in enumerate(messages)
+    ]
 
 
 class TestOpencodeV2:
@@ -2303,13 +2376,15 @@ class TestOpencodeV2:
         assert (v2.role, v2.text, v2.metadata) == (v1.role, v1.text, v1.metadata)
 
     def test_unknown_rows_and_malformed_data_are_skipped(self):
-        rows = [
-            ("user", "not json", None),
-            ("assistant", json.dumps({"content": "not a list"}), None),
-            ("assistant", json.dumps([1, 2]), None),
-            ("compaction", json.dumps({"text": "SECRET-COMPACTION"}), None),
-            ("user", json.dumps({"text": "kept"}), None),
-        ]
+        rows = _v2_rows(
+            [
+                ("user", "not json"),
+                ("assistant", {"content": "not a list"}),
+                ("assistant", "[1, 2]"),
+                ("compaction", {"text": "SECRET-COMPACTION"}),
+                ("user", {"text": "kept"}),
+            ]
+        )
         out = list(transcript_mod._opencode_v2_entries_from_rows(rows))
         assert [(e.role, e.text) for e in out] == [("user", "kept")]
 
@@ -2320,16 +2395,12 @@ class TestOpencodeV2:
             '<subagent sessionID="ses_child" state="completed" '
             'description="count wombats">three wombats</subagent>'
         )
-        rows = [
-            ("user", json.dumps({"text": "count the wombats"}), None),
-            (
-                "assistant",
-                json.dumps({"content": [{"type": "text", "text": "spawned"}]}),
-                None,
-            ),
-            (
-                "synthetic",
-                json.dumps(
+        rows = _v2_rows(
+            [
+                ("user", {"text": "count the wombats"}),
+                ("assistant", {"content": [{"type": "text", "text": "spawned"}]}),
+                (
+                    "synthetic",
                     {
                         "text": result,
                         "metadata": {
@@ -2338,18 +2409,16 @@ class TestOpencodeV2:
                             "agent": "general",
                             "state": "completed",
                         },
-                    }
+                    },
                 ),
-                None,
-            ),
-            (
-                "assistant",
-                json.dumps({"content": [{"type": "text", "text": "it found three"}]}),
-                None,
-            ),
-            ("synthetic", json.dumps({"text": "other", "metadata": {}}), None),
-            ("idle", json.dumps({"outcome": "succeeded"}), None),
-        ]
+                (
+                    "assistant",
+                    {"content": [{"type": "text", "text": "it found three"}]},
+                ),
+                ("synthetic", {"text": "other", "metadata": {}}),
+                ("idle", {"outcome": "succeeded"}),
+            ]
+        )
         out = list(transcript_mod._opencode_v2_entries_from_rows(rows))
         assert [(e.role, e.text) for e in out] == [
             ("user", "count the wombats"),
@@ -2398,6 +2467,103 @@ class TestOpencodeV2:
             results = search_sessions(sessions, query, keep_entries=True)
         assert [(r.session.id, r.match_count) for r in results] == expected
         assert not any(r.unreadable for r in results)
+
+    def test_pieces_come_from_their_rows_or_from_the_message(self, tmp_path):
+        make_opencode_v2_db(
+            tmp_path, {"ses_1": {"messages": V2_MIXED}}, part_table=True
+        )
+        session = Session(id="ses_1", provider="opencode")
+        h1, h2 = self._home(tmp_path)
+        with h1, h2:
+            entries = load_transcript(session).entries
+            (found,) = search_sessions([session], "the", keep_entries=True)
+        spoken = [e.text for e in entries if e.role != "tool"]
+        assert spoken == [
+            "count the wombats",
+            "an old reply",
+            "and now",
+            "looking for a numbat",
+            "there are three",
+            "the rows",
+        ]
+        tool = [e.text for e in entries if e.role == "tool"]
+        assert tool[0].startswith('read({"path": "pen.txt"})')
+        assert "three bilbies" in tool[-1]
+        # The bulk search reads the same rows, so it holds the same entries.
+        assert found.entries == entries
+
+    @pytest.mark.parametrize("query", ["numbat", "bilbies", "old reply", "and now"])
+    def test_a_phrase_in_one_table_is_not_ruled_out(self, tmp_path, query):
+        # The raw scan must see both tables: with session_message alone it
+        # passed over every reply written since the pieces moved.
+        plain = [("user", {"text": "nothing here"})]
+        make_opencode_v2_db(
+            tmp_path,
+            {"ses_1": {"messages": V2_MIXED}, "ses_2": {"messages": plain}},
+            part_table=True,
+        )
+        sessions = [Session(id=s, provider="opencode") for s in ("ses_1", "ses_2")]
+        parsed = []
+        reader = transcript_mod._opencode_v2_entries_from_rows
+        h1, h2 = self._home(tmp_path)
+        with (
+            h1,
+            h2,
+            patch.object(
+                transcript_mod,
+                "_opencode_v2_entries_from_rows",
+                lambda rows: parsed.append(rows[0][0]) or reader(rows),
+            ),
+        ):
+            results = search_sessions(sessions, query)
+        assert [(r.session.id, r.match_count) for r in results] == [
+            ("ses_1", 1),
+            ("ses_2", 0),
+        ]
+        assert parsed == ["ses_1"]
+
+    def test_reasoning_neither_matches_nor_costs_a_parse(self, tmp_path):
+        make_opencode_v2_db(
+            tmp_path, {"ses_1": {"messages": V2_MIXED}}, part_table=True
+        )
+        h1, h2 = self._home(tmp_path)
+        with (
+            h1,
+            h2,
+            patch.object(
+                transcript_mod,
+                "_opencode_v2_entries_from_rows",
+                side_effect=AssertionError("parsed for its reasoning"),
+            ),
+        ):
+            (result,) = search_sessions(
+                [Session(id="ses_1", provider="opencode")], "quokka"
+            )
+        assert result.match_count == 0
+
+    def test_a_message_is_decoded_once_however_many_pieces_it_has(self, tmp_path):
+        reply = {"content": [], "cost": 7}
+        pieces = [{"type": "text", "text": f"line {n}"} for n in range(6)]
+        make_opencode_v2_db(
+            tmp_path,
+            {"ses_1": {"messages": [("assistant", reply, pieces)]}},
+            part_table=True,
+        )
+        decoded = []
+        loads = json.loads
+        h1, h2 = self._home(tmp_path)
+        with (
+            h1,
+            h2,
+            patch.object(
+                transcript_mod.json,
+                "loads",
+                lambda raw: decoded.append(raw) or loads(raw),
+            ),
+        ):
+            t = load_transcript(Session(id="ses_1", provider="opencode"))
+        assert len(t.entries) == 6
+        assert decoded.count(json.dumps(reply)) == 1
 
     def test_a_database_with_neither_schema_is_unreadable_not_empty(self, tmp_path):
         db_path = tmp_path / ".local" / "share" / "opencode" / "opencode.db"
