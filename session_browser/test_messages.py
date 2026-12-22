@@ -196,6 +196,20 @@ class TestWindow:
         assert warning.startswith("1 message(s) have no time of their own")
         assert cli("--since", "2026-06-06")["warnings"] == []
 
+    @pytest.mark.parametrize("stamp", [1780740000000, ["x"], {"a": 1}, "teatime"])
+    def test_a_stamp_that_is_no_time_is_none(self, cli, stamp):
+        s = cli.add("a", [("user", "05T10:00", "hi")])
+        with open(s.content_path, "a") as fh:
+            message = {"role": "user", "content": "when?"}
+            record = {"type": "user", "timestamp": stamp, "message": message}
+            fh.write(json.dumps(record) + "\n")
+        found = cli()
+        assert {m["text"]: m["timestamp"] for m in found["messages"]} == {
+            "hi": _day("05T10:00"),
+            "when?": None,
+        }
+        assert "-\tclaude:a\t1\tuser\twhen?" in cli("--format", "text").splitlines()
+
     def test_nor_its_session_is_in_no_window(self, cli):
         cli.add("a", [("user", "", "when?")])
         assert texts(cli()) == ["when?"]

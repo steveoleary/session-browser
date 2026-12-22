@@ -3347,6 +3347,9 @@ def cmd_messages(args) -> int:
     messages = []
     for _, s, index, entry in found:
         text = _as_typed(entry)
+        # A record's stamp can be anything JSON holds. One that is no time is
+        # none here too, as it was when the message was placed.
+        timed = _parse_ts(entry.timestamp) is not None
         messages.append(
             {
                 "id": canonical_id(s),
@@ -3356,7 +3359,7 @@ def cmd_messages(args) -> int:
                 "subagent_kind": s.subagent_kind,
                 "entry_index": index,
                 "role": entry.role,
-                "timestamp": entry.timestamp or None,
+                "timestamp": entry.timestamp if timed else None,
                 "text": _clip_entry(text, clip),
                 "text_chars": len(text),
             }
