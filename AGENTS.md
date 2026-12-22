@@ -478,6 +478,15 @@ refused, with the error, and the command stays on the commit before it.
 - Verify an uncommitted change with `scripts/dev`, never with `session-browser`,
   which is still running the last commit. Once it is on `main`, verify it there.
 - Restart a running TUI to see a new commit.
+- Try anything that deletes in a made-up home, never on real history. Rows move
+  while sessions are being written, so the one under the cursor when you press a
+  key need not be the one you read:
+
+  ```bash
+  python benchmarks/synthetic_corpus.py --home /tmp/sb-home  # 300 sessions
+  HOME=/tmp/sb-home scripts/dev
+  ```
+
 - Do not install this checkout editable (`uv tool install --editable .`) or as a
   snapshot (`uv tool install .`): the first brings the breakage back, the second
   silently never updates. `--check` tells either from the real thing, and runs at
@@ -664,7 +673,7 @@ npx and `install.sh` is deleted.
 
 ```bash
 git commit -am "skill: <message>" && git push   # npx reads GitHub, so push FIRST
-npx skills update --global                      # or: npx skills add \
+npx skills update -g using-session-browser      # or: npx skills add \
                                                 #   steveoleary/session-browser \
                                                 #   -s using-session-browser -g \
                                                 #   -a claude-code -a codex -y
@@ -674,9 +683,12 @@ npx skills update --global                      # or: npx skills add \
 tree, so an uncommitted edit installed fine; npx reads GitHub, so an unpushed
 change simply does not reach either store. That trade was accepted knowingly
 when the repo went public — the other half of it is that
-nothing byte-verifies the installed copy, so verify by hand. `update` can answer "All global
-skills are up to date" straight after a push while the copy is still stale; when the diff below
-disagrees, run the `add` form, which reinstalls regardless:
+nothing byte-verifies the installed copy, so verify by hand. `update` can answer
+"All global skills are up to date" straight after a push while the copy is still
+stale; when the diff below disagrees, run the `add` form, which reinstalls
+regardless. Name the skill either way: without a name `update` takes on every
+skill installed here, and refuses the lot when one of them, anybody's, fails the
+registry's security audit.
 
 ```bash
 diff -r skills/using-session-browser ~/.claude/skills/using-session-browser
