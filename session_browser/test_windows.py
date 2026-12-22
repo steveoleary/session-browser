@@ -1721,7 +1721,7 @@ def test_a_resume_command_for_powershell(cwd, quoted, monkeypatch):
     monkeypatch.setattr(resume.sys, "platform", "win32")
     monkeypatch.delenv("MSYSTEM", raising=False)
     assert resume.resume_command("pi", "x-1", cwd) == (
-        f"cd -LiteralPath {quoted} -ErrorAction Stop; pi --session x-1"
+        f"Set-Location -LiteralPath {quoted} -ErrorAction Stop; pi --session x-1"
     )
     assert resume.resume_command("pi", "x-1") == "pi --session x-1"
     monkeypatch.setenv("MSYSTEM", "UCRT64")  # as Git Bash sets it

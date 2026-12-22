@@ -6608,13 +6608,14 @@ class TestCopyToClipboard:
 
 class TestClipboardFormatting:
     def test_cwd_wrapping(self):
+        # How it goes there is each shell's own: test_windows.py has PowerShell's.
         cmd = resume_command("codex", "abc", "/home/user/my project")
-        assert cmd.startswith("cd ")
-        assert "codex resume " in cmd
+        going, then, resuming = cmd.partition("codex")
+        assert "'/home/user/my project'" in going
+        assert then + resuming == "codex resume abc"
 
     def test_no_cwd_no_wrapping(self):
-        cmd = resume_command("claude", "abc")
-        assert not cmd.startswith("cd ")
+        assert resume_command("claude", "abc") == "claude --resume abc"
 
 
 class TestChatExport:

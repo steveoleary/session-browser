@@ -208,11 +208,12 @@ def resume_command(
     if not cwd:
         return cmd
     if _for_powershell():
-        # cd takes [slug] for a pattern unless told not to. "Stop" is the "&&"
-        # that Windows' own PowerShell does not have: with the folder gone, the
-        # agent would start wherever the line was pasted.
+        # By its own name, since cd is what zoxide and the like put themselves
+        # in place of. It takes [slug] for a pattern unless told not to. "Stop"
+        # is the "&&" that Windows' own PowerShell does not have: with the
+        # folder gone, the agent would start wherever the line was pasted.
         quoted = _POWERSHELL_QUOTES.sub(r"\g<0>\g<0>", cwd)
-        return f"cd -LiteralPath '{quoted}' -ErrorAction Stop; {cmd}"
+        return f"Set-Location -LiteralPath '{quoted}' -ErrorAction Stop; {cmd}"
     return f"cd {shlex.quote(cwd)} && {cmd}"
 
 
