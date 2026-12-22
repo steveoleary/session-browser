@@ -470,6 +470,22 @@ class TestOutput:
         talks("--format", "text")
         assert "skipped claude:gone" in talks.err
 
+    def test_a_session_that_parses_in_part_is_named(self, talks):
+        """What the bad line held may be a message, and it has no time to say
+        whether the window wanted it."""
+        cut = '{"type": "user", "message": {"role": "user", "content": "lost'
+        with open(talks.sessions[1].content_path, "a") as fh:
+            fh.write(cut + "\n")
+        found = talks()
+        assert len(found["messages"]) == 8
+        [warning] = found["warnings"]
+        assert warning.startswith("1 session(s) did not parse whole")
+        assert warning.endswith(": claude:early")
+        talks("--format", "text")
+        assert "did not parse whole" in talks.err
+        # Not of a session that is no part of the answer.
+        assert talks("--after", "early")["warnings"] == []
+
     def test_help_contract_matches_runtime(self, talks, capsys):
         talks.sessions.append(
             replace(talks.sessions[0], id="gone", content_path="/nonexistent")

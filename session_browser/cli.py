@@ -3443,6 +3443,7 @@ def _messages_in(
     to read a session."""
     found = []
     skipped = []
+    partial = []
     untimed = unplaced = copies = 0
     first: dict[tuple, Session] = {}
 
@@ -3464,15 +3465,17 @@ def _messages_in(
     cache_entries(sessions)
     for s in sorted([*sessions, *bounds.leave_out], key=_said_it_first):
         try:
-            entries = load_transcript(s).entries
+            transcript = load_transcript(s)
         except (TranscriptUnreadable, OSError) as exc:
             if id(s) not in left_out:
                 skipped.append(
                     SessionSearchResult(s, unreadable=True, warnings=[str(exc)])
                 )
             continue
+        if transcript.warnings and id(s) not in left_out:
+            partial.append(canonical_id(s))
         conversation = _first_file(s, resumed)
-        for i, entry in enumerate(entries):
+        for i, entry in enumerate(transcript.entries):
             if not entry_matches_roles(entry, roles):
                 continue
             said = _parse_ts(entry.timestamp)
@@ -3490,6 +3493,12 @@ def _messages_in(
                 continue
             untimed += said is None
             found.append((when or _NO_TIME, s, i, entry))
+    if partial:
+        warnings.append(
+            f"{len(partial)} session(s) did not parse whole, so messages of "
+            f"theirs may be missing (`get ID` says what was skipped): "
+            f"{_id_sample(partial)}"
+        )
     if copies:
         warnings.append(
             f"left out {copies} copies of messages that another session said "
