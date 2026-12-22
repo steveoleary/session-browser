@@ -1530,6 +1530,16 @@ def workloads(ledger: WorkLedger) -> list[Workload]:
     def search_common_limited_many() -> None:
         _cli("search", QUERY_COMMON, "--limit", "160")
 
+    def search_common_after_entry() -> None:
+        _cli(
+            "search",
+            QUERY_COMMON,
+            "--limit",
+            "5",
+            "--after",
+            "claude:perf-claude-0000:0",
+        )
+
     def search_pi() -> None:
         _cli("search", QUERY_RARE, "--provider", "pi")
 
@@ -1681,6 +1691,18 @@ def workloads(ledger: WorkLedger) -> list[Workload]:
             "Rising towards cli.search.common's means --limit went back to "
             "bounding the output and not the work.",
             warm(search_common_limited),
+            needs_rg=True,
+        ),
+        Workload(
+            "cli.search.common.limit.after_entry",
+            "The same from an entry of one session on (--after "
+            "SESSION:ENTRY). The scan of cached text cannot say on which side "
+            "of the entry a phrase is, so the anchor's session is loaded, "
+            "once for the entry's time and once for its matches, and nothing "
+            "else is: entry_cache_loads is two more than the file-backed "
+            "sessions shown. Rising towards cli.search.common's means one "
+            "such anchor made the search load every match.",
+            warm(search_common_after_entry),
             needs_rg=True,
         ),
         Workload(
