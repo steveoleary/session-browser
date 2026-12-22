@@ -220,6 +220,34 @@ class TestCommand:
         assert len(payload["calls"]) == 2
         assert payload["calls"][0]["command"].startswith("frob list…")
         assert "kept 2 of 7 commands" in " ".join(payload["warnings"])
+        assert cli("frob", "--limit", "-1", code=1)["code"] == "invalid_filter"
+
+    def test_a_table_cut_short_says_so(self, cli, capsys):
+        for asked in (["--command", "frob"], ["frob"]):
+            whole = cli(*asked, "--count-by")
+            assert whole["warnings"] == []
+            total = len(whole["counts"])
+            payload = cli(*asked, "--count-by", "--limit", "1")
+            assert payload["counts"] == whole["counts"][:1]
+            (warning,) = payload["warnings"]
+            assert f"kept 1 of {total} words" in warning
+        assert (
+            run_cli(["calls", "frob", "--count-by", "--limit=1", "--format=text"]) == 0
+        )
+        assert "kept 1 of" in capsys.readouterr().err
+
+    def test_clip_leaves_the_counted_words_whole(self, cli):
+        # Clipped first, words of one length that start alike became one row.
+        clipped = cli("--command", "git", "--count-by", "--clip", "1")
+        assert clipped["counts"] == cli("--command", "git", "--count-by")["counts"]
+
+    @pytest.mark.parametrize("pattern", ["*", "`", "**"])
+    def test_a_pattern_of_dropped_characters_matches_nothing(self, cli, pattern):
+        """The matcher drops them from both sides, as it reads Markdown."""
+        assert cli(pattern)["calls"] == []
+        assert cli(pattern, "--command", "frob")["calls"] == []
+        # Beside others they are only dropped.
+        assert len(cli(f"{pattern}add", "--command", "frob")["calls"]) == 2
 
     @pytest.mark.parametrize("name", ["", "  ", "/", "''"])
     def test_a_name_is_needed(self, cli, name):

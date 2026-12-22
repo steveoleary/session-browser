@@ -826,8 +826,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_calls = sub.add_parser(
         "calls",
-        help="every tool call whose input contains a pattern, with what came "
-        "back: how a command was really used",
+        help="tool calls and what came back, by text in their input, by the "
+        "shell command they ran (--command) or by session (--session)",
         epilog=_CALLS_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -1104,7 +1104,8 @@ def _add_filter_args(p: argparse.ArgumentParser) -> None:
         type=int,
         help="maximum number of results; omit it and every match is "
         "returned, unbounded. When it does truncate, a warning reports how "
-        "many were dropped and their date range",
+        "many were dropped and their date range; for calls, which limits the "
+        "calls, commands or words it prints, only how many",
     )
 
 
@@ -2991,7 +2992,7 @@ def cmd_calls(args) -> int:
                     word = _word_after(entry.text, start)
                 else:
                     following = command.after(invocation) or ("",)
-                    word = _clip_to(following[0], args.clip) or "(none)"
+                    word = following[0] or "(none)"
                 words[word] = words.get(word, 0) + 1
                 continue
             ran = {}
@@ -3018,16 +3019,20 @@ def cmd_calls(args) -> int:
         ({"word": w, "count": n} for w, n in words.items()),
         key=lambda c: (-c["count"], c["word"]),
     )
-    if args.limit is not None and args.limit >= 0:
-        if args.count_by:
-            counts = counts[: args.limit]
-        elif len(calls) > args.limit:
-            what = "calls" if invocation is None else "commands"
+    if args.limit is not None:
+        rows = counts if args.count_by else calls
+        what = "calls" if invocation is None else "commands"
+        what = "words" if args.count_by else what
+        kept = _limited(rows, args.limit)
+        if len(kept) < len(rows):
             warnings.append(
-                f"--limit {args.limit} kept {args.limit} of {len(calls)} {what}; "
+                f"--limit {args.limit} kept {len(kept)} of {len(rows)} {what}; "
                 "omit it for every one"
             )
-            calls = calls[: args.limit]
+        if args.count_by:
+            counts = kept
+        else:
+            calls = kept
     if args.format == "text":
         if args.count_by:
             for c in counts:
@@ -3187,6 +3192,8 @@ def _commands_run(
     from .shell_commands import call_scripts, split_script
 
     wanted = normalize_match_text(pattern or "")
+    if pattern and not wanted:
+        return []  # only characters the matcher drops, which match nothing
     scripts: list[tuple[int, str]] = []
     commands: list[list[ShellCommand]] = []
     for index in calls:
