@@ -16,6 +16,8 @@ import json
 import ntpath
 import os
 import re
+import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -1639,16 +1641,54 @@ def test_a_long_unbroken_token_costs_no_time_to_look_through(token):
 
 
 @pytest.mark.parametrize(
-    ("cwd", "command"),
+    ("cwd", "quoted"),
     [
-        (r"C:\Users\a b\proj", r"cd 'C:\Users\a b\proj'; pi --session x-1"),
-        (r"D:\it's", r"cd 'D:\it''s'; pi --session x-1"),
-        (None, "pi --session x-1"),
+        (r"C:\Users\a b\proj", r"'C:\Users\a b\proj'"),
+        (r"D:\app\[slug]", r"'D:\app\[slug]'"),
+        (r"D:\it's", r"'D:\it''s'"),
+        # Any quote ends the string there, a curly one too.
+        ("D:\\Test\u2019s notes", "'D:\\Test\u2019\u2019s notes'"),
     ],
 )
-def test_a_resume_command_for_powershell(cwd, command, monkeypatch):
-    monkeypatch.setattr(resume, "_POWERSHELL", True)
-    assert resume.resume_command("pi", "x-1", cwd) == command
+def test_a_resume_command_for_powershell(cwd, quoted, monkeypatch):
+    monkeypatch.setattr(resume.sys, "platform", "win32")
+    monkeypatch.delenv("MSYSTEM", raising=False)
+    assert resume.resume_command("pi", "x-1", cwd) == (
+        f"cd -LiteralPath {quoted} -ErrorAction Stop; pi --session x-1"
+    )
+    assert resume.resume_command("pi", "x-1") == "pi --session x-1"
+    monkeypatch.setenv("MSYSTEM", "UCRT64")  # as Git Bash sets it
+    assert resume.resume_command("pi", "x-1", cwd) == (
+        f"cd {shlex.quote(cwd)} && pi --session x-1"
+    )
+
+
+@windows_only
+@pytest.mark.parametrize("shell", ["pwsh", "powershell"])
+def test_a_resume_command_lands_in_the_folder_it_names(shell, tmp_path, monkeypatch):
+    if not shutil.which(shell):
+        pytest.skip(f"no {shell} here")
+    monkeypatch.delenv("MSYSTEM", raising=False)
+    monkeypatch.setitem(resume.RESUME_PATTERNS, "pi", "(Get-Location).Path")
+    # As a pattern, the second would be the first.
+    folders = [tmp_path / name for name in ("app1", "app[1]", "Test\u2019s", "gone")]
+    for folder in folders[:-1]:
+        folder.mkdir()
+    lines = "; ".join(
+        f"try {{ {resume.resume_command('pi', 'x', str(folder))} }} catch {{ 'none' }}"
+        for folder in folders
+    )
+    script = tmp_path / "try.ps1"
+    utf8 = "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n"
+    script.write_text(utf8 + lines, encoding="utf-8-sig")
+    said = subprocess.run(
+        [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+    )
+    names = [PureWindowsPath(line).name for line in said.stdout.splitlines()]
+    assert names == ["app1", "app[1]", "Test\u2019s", "none"]
 
 
 class TestClipboardOnWindows:

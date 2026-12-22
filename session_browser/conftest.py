@@ -105,7 +105,7 @@ def worker_processes(request, monkeypatch):
 @pytest.fixture
 def posix_shell(monkeypatch):
     """A resume command as macOS and Linux spell it, on any platform."""
-    monkeypatch.setattr(resume, "_POWERSHELL", False)
+    monkeypatch.setattr(resume, "_for_powershell", lambda: False)
 
 
 @pytest.fixture(autouse=True)

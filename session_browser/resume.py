@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import platform
 import re
 import shlex
@@ -16,10 +17,16 @@ from .discovery import claude_root_session
 
 log = logging.getLogger(__name__)
 
-# Whether a command to paste is for PowerShell, which is what Windows Terminal
-# opens. Its older version has no "&&", and cmd's cd stays on its own drive.
-# Git Bash runs the same line.
-_POWERSHELL = sys.platform == "win32"
+# What ends a string in single quotes in PowerShell, and is written twice inside
+# one: it reads a curly quote as a plain one.
+_POWERSHELL_QUOTES = re.compile("['\u2018\u2019\u201a\u201b]")
+
+
+def _for_powershell() -> bool:
+    """Whether a command to paste is for PowerShell: on Windows it is, being
+    what Windows Terminal opens, but in Git Bash, which says what it is."""
+    return sys.platform == "win32" and not os.environ.get("MSYSTEM")
+
 
 # {flags} is the session's own mode, as resume_flags reads it: empty when the
 # transcript records none, so the tool starts in whatever its config says.
@@ -200,8 +207,12 @@ def resume_command(
     )
     if not cwd:
         return cmd
-    if _POWERSHELL:
-        return "cd '{}'; {}".format(cwd.replace("'", "''"), cmd)
+    if _for_powershell():
+        # cd takes [slug] for a pattern unless told not to. "Stop" is the "&&"
+        # that Windows' own PowerShell does not have: with the folder gone, the
+        # agent would start wherever the line was pasted.
+        quoted = _POWERSHELL_QUOTES.sub(r"\g<0>\g<0>", cwd)
+        return f"cd -LiteralPath '{quoted}' -ErrorAction Stop; {cmd}"
     return f"cd {shlex.quote(cwd)} && {cmd}"
 
 
