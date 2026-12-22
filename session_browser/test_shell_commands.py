@@ -83,6 +83,9 @@ class TestSplitting:
             ("n=$((1 + $(frob a) << 2)); ((n++)); frob b", "ab"),
             ("names=(frob x\n  frob y); declare -a q=(frob\nz); frob a", "a"),
             ("time (frob a); time -p { frob b; }", "ab"),
+            ("if [[ -f x &&\n  -f y ]]; then frob a; fi; frob b", "ab"),
+            ("for f in *.txt(N) *(.om[1]); do frob a; done; frob b", "ab"),
+            ("case x in # frob no;\n\n x) frob a;; # it's\n y) frob b; esac", "ab"),
         ],
     )
     def test_compound_commands_are_taken_apart(self, script, expected):
@@ -146,6 +149,26 @@ class TestSplitting:
         )
         ran = [a[1] for a in argvs(script) if a[0] == "frob"]
         assert ran == ["a", "b", 'c "'[0], "d"]
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            "case x in a) cat <<EOF ;;\nit's b) frob no\nEOF\nb) frob a;;\nesac\nfrob b",
+            "cat <<EOF; case x in # why\nfrob no\nEOF\na) frob a;; esac; frob b",
+            "cat <<EOF | while [[ a &&\nfrob no\nEOF\n b ]]; do frob a; done; frob b",
+            "cat <<EOF; names=(x\nfrob no)\nEOF\ny); frob a; frob b",
+            "cat <<EOF\r\nfrob no\r\nEOF\r\nfrob a\r\nfrob b",
+        ],
+    )
+    def test_a_heredoc_begins_at_the_next_newline_whatever_holds_it(self, script):
+        assert [line for line in lines(script) if "frob" in line] == [
+            "frob a",
+            "frob b",
+        ]
+
+    def test_a_zsh_glob_in_a_for_is_no_command(self):
+        for words in ("in *.txt(N)", "(a b)"):
+            assert lines(f"for f {words}; do frob; done") == ["frob"]
 
     def test_text_is_the_commands_own_source(self):
         script = "cd /p && FOO=1 timeout 30 ~/bin/frob 'a b' 2>&1 <<EOF | head\nx\nEOF"

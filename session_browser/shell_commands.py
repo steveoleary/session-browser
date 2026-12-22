@@ -248,7 +248,6 @@ def _shell_reads(argv: Sequence[str]) -> int | None:
 # ASCII whitespace by name rather than \s: to a shell a no-break space is an
 # ordinary character of a word.
 _BLANK = re.compile(r"(?:[ \t\r\f\v]|\\\r?\n)+")
-_BLANK_LINES = re.compile(r"(?:[ \t\r\f\v\n]|\\\r?\n|(?<![^ \t\r\f\v\n])#[^\n]*)+")
 # What can sit in an unquoted word without meaning anything to the shell.
 _PLAIN = re.compile(r"[^ \t\r\f\v\n;&|<>()'\"`\\$]+")
 _WORD_END = frozenset(" \t\r\f\v\n;&|<>()")
@@ -365,12 +364,9 @@ class _Splitter:
                 self.i = _BLANK.match(s, self.i).end()
             elif c == "\n":
                 command = self._finish(command)
-                self.i += 1
-                if self.heredocs:
-                    self._heredoc_bodies()
+                self._newline()
             elif c == "#":
-                end = s.find("\n", self.i)
-                self.i = n if end < 0 else end
+                self._comment()
             elif command.parens and c in "()|":
                 # Inside an unquoted glob group: !(a|b), *(.om[1]).
                 command.parens += (c == "(") - (c == ")")
@@ -408,7 +404,11 @@ class _Splitter:
 
     def _open_paren(self, command: _Pending) -> None:
         s = self.s
-        if command.words:
+        if command.header:
+            # zsh: "for f in *.txt(N)", or the words themselves, "for f (a b)".
+            command.parens = 1
+            self.i += 1
+        elif command.words:
             m = _FUNCTION_PARENS.match(s, self.i)
             if m is not None and len(command.words) == 1:
                 # "name() { ...": a definition runs nothing yet, and its body
@@ -573,7 +573,7 @@ class _Splitter:
     def _case_header(self) -> int:
         self._skip(_BLANK)
         self._word()
-        self._skip(_BLANK_LINES)
+        self._skip_lines()
         m = _CASE_IN.match(self.s, self.i)
         if m is None:
             return 0
@@ -583,7 +583,7 @@ class _Splitter:
     def _case_pattern(self) -> bool:
         """Read one ``a|b)``. True when ``esac`` stood there instead."""
         s, n = self.s, self.n
-        self._skip(_BLANK_LINES)
+        self._skip_lines()
         m = _ESAC.match(s, self.i)
         if m is not None:
             self.i = m.end()
@@ -603,7 +603,7 @@ class _Splitter:
         s, n = self.s, self.n
         self.i += 1
         while self.i < n:
-            self._skip(_BLANK_LINES)
+            self._skip_lines()
             before = self.i
             if s.startswith(")", self.i):
                 self.i += 1
@@ -618,8 +618,11 @@ class _Splitter:
         while self.i < n:
             self._skip(_BLANK)
             c = s[self.i : self.i + 1]
-            if c in ("", ";", "\n"):
+            if c in ("", ";"):
                 return
+            if c == "\n":  # [[ a &&
+                self._newline()
+                continue
             start, mark = self.i, len(self.out)
             word = self._word()
             if self.i == start:
@@ -627,6 +630,28 @@ class _Splitter:
                 word = c
             command.add(word or c, start, self.i, mark, len(self.out))
             if word == "]]":
+                return
+
+    def _newline(self) -> None:
+        """Step over a newline, and the heredoc bodies that begin after it."""
+        self.i += 1
+        if self.heredocs:
+            self._heredoc_bodies()
+
+    def _comment(self) -> None:
+        end = self.s.find("\n", self.i)
+        self.i = self.n if end < 0 else end
+
+    def _skip_lines(self) -> None:
+        """Past blank space, comments and newlines."""
+        s = self.s
+        while True:
+            self._skip(_BLANK)
+            if s.startswith("\n", self.i):
+                self._newline()
+            elif s.startswith("#", self.i):
+                self._comment()
+            else:
                 return
 
     def _skip(self, pattern: re.Pattern[str]) -> None:
