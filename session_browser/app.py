@@ -67,6 +67,7 @@ from .transcript import (
     codex_thread_of_segment,
     entry_label,
     entry_matches_roles,
+    entry_time,
     find_text_spans,
     is_command_noise,
     load_transcript,
@@ -1303,11 +1304,8 @@ class TranscriptEntryWidget(Static):
         return "".join(parts)
 
     def _header_markup(self) -> str:
-        timestamp = (
-            f"  [dim]{_relative_time(self.entry.timestamp)}[/]"
-            if self.entry.timestamp
-            else ""
-        )
+        stamp = entry_time(self.entry)
+        timestamp = f"  [dim]{_relative_time(stamp)}[/]" if stamp else ""
         label = entry_label(self.entry)
         tool = (self.entry.metadata or {}).get("tool")
         if tool and self.entry.role == "tool":

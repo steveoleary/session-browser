@@ -1448,6 +1448,48 @@ class TestEntryAnchor:
         found = self._search(talks, "decided", "breakfast", "--sort", "first-said")
         assert list(found) == ["earlier", "long1"]
 
+    @pytest.mark.parametrize("stamp", [1780653720000, None, ["2026"], {"at": 1}])
+    def test_nor_does_one_stop_what_shows_it(self, talks, stamp):
+        path = Path(talks.sessions[0].content_path)
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for record in records:
+            record["timestamp"] = stamp
+        path.write_text("".join(json.dumps(r) + "\n" for r in records))
+        code, out, _ = talks("calls", "frob", "--format", "text")
+        assert code == 0
+        assert out.startswith("\tclaude:long1\t1\tBash\t")
+        _, out, _ = talks("calls", "frob")
+        assert {c["timestamp"] for c in json.loads(out)["calls"]} == {""}
+        _, out, _ = talks("get", "claude:long1", "--format", "json")
+        assert {e["timestamp"] for e in json.loads(out)["entries"]} == {None}
+        assert self._search(talks, "decided")["long1"]["first_said_at"] is None
+
+    @pytest.mark.parametrize(
+        "stamp",
+        [
+            "0001-01-01T00:00:00Z",
+            "0001-01-01T00:00:00+14:00",  # in the year 0, by UTC
+            "9999-12-31T23:59:59-12:00",
+        ],
+    )
+    def test_a_time_at_the_edge_of_the_calendar_stops_nothing(self, talks, stamp):
+        path = Path(talks.sessions[0].content_path)
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for record in records:
+            record["timestamp"] = stamp
+        path.write_text("".join(json.dumps(r) + "\n" for r in records))
+        talks.sessions[0].created_at = talks.sessions[0].updated_at = stamp
+        for argv in (
+            ("list", "--format", "text"),
+            ("get", "claude:long1"),
+            ("calls", "frob", "--format", "text"),
+        ):
+            assert talks(*argv)[0] == 0
+        code, out, _ = talks("stats", "--format", "json")
+        assert code == 0
+        # Counted, though no day of the window is its own.
+        assert json.loads(out)["total"] == len(talks.sessions)
+
     def test_an_unreadable_or_empty_anchor_is_an_error(self, talks):
         path = Path(talks.sessions[0].content_path)
         path.write_text("")

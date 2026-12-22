@@ -306,6 +306,20 @@ class TestTranscript:
         assert t.entries[5].text == "/p/fix.sql\nX"
         assert t.warnings == []
 
+    @pytest.mark.parametrize("ts", [1794514892000, 10**30, -(10**15)])
+    def test_a_time_out_of_range_is_none_and_stops_nothing(self, tmp_path, capsys, ts):
+        """Milliseconds, say. list counts entries, so it parses every session."""
+        reply = _update("agent_message_chunk", ts=ts, content=_text("It is the scan."))
+        _session_dir(tmp_path, updates=[PROMPT, reply])
+        (s,) = _scan(tmp_path).values()
+        assert [e.timestamp for e in load_transcript(s).entries] == [
+            "2026-11-12T20:21:32Z",
+            "",
+        ]
+        with patch("session_browser.cli.discover_all", lambda *a, **k: [s]):
+            assert run_cli(["list"]) == 0
+        assert json.loads(capsys.readouterr().out)["sessions"][0]["total_entries"] == 2
+
     def test_search_reaches_a_tool_output(self, tmp_path):
         _session_dir(tmp_path, updates=FULL)
         r = search_session(_scan(tmp_path)[SID], "wombats")

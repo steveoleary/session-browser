@@ -233,7 +233,6 @@ def _entry_stamps(entries: list[TranscriptEntry]) -> list[str]:
         if ts is None:
             stamps.append("")
             continue
-        ts = ts.astimezone(UTC)
         clock = ts.strftime("%H:%M:%SZ ")
         if ts.date() != day:
             day = ts.date()
@@ -310,16 +309,25 @@ def render_markdown(
     return "\n".join(lines)
 
 
+def entry_time(entry: TranscriptEntry) -> str:
+    """When *entry* was written, "" when nothing says. ``timestamp`` is what
+    its record holds, and that can be null or a number: checked here, by what
+    shows one, and not for every record of every parse."""
+    return entry.timestamp if type(entry.timestamp) is str else ""
+
+
 def _parse_ts(raw: str) -> datetime | None:
+    """*raw* as a time in UTC, None when it is not one."""
     if not raw:
         return None
     try:
         dt = datetime.fromisoformat(raw)
-    except (TypeError, ValueError):
+        return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+    except (TypeError, ValueError, OverflowError):
         # TypeError: an entry's stamp is whatever its record holds, and one
         # that is a JSON number is no more a time here than a garbled string.
+        # OverflowError: 0001-01-01T00:00:00+14:00 is in the year 0 in UTC.
         return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
 def session_duration_seconds(s: Session) -> int | None:
@@ -397,7 +405,7 @@ def transcript_to_dict(
                 "entry_index": pos,
                 "role": e.role,
                 "text": e.text,
-                "timestamp": e.timestamp or None,
+                "timestamp": entry_time(e) or None,
                 "metadata": meta,
             }
         )
@@ -3912,7 +3920,10 @@ def _grok_time(obj: dict) -> str:
     ts = obj.get("timestamp")
     if type(ts) is not int:
         return ""
-    return datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        return datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, OSError, OverflowError):
+        return ""  # milliseconds, say, which are 50,000 years ahead
 
 
 def _grok_entries(obj: dict) -> Iterator[TranscriptEntry]:

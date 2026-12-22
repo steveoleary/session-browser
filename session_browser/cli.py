@@ -47,6 +47,7 @@ from .transcript import (
     codex_thread_of_segment,
     count_entries,
     entry_matches_roles,
+    entry_time,
     is_command_noise,
     iter_entries,
     load_transcript,
@@ -3002,7 +3003,7 @@ def cmd_calls(args) -> int:
                 {
                     "id": canonical_id(r.session),
                     "entry_index": index,
-                    "timestamp": entry.timestamp,
+                    "timestamp": entry_time(entry),
                     "tool": _tool_name(entry),
                     **ran,
                     "input": _clip_to(entry.text, args.clip),
@@ -3636,7 +3637,7 @@ def _result_item(
         item["first_authored_match"] = authored[0] if authored else None
         item["last_authored_match"] = authored[-1] if authored else None
         first = _first_said(r)
-        item["first_said_at"] = first.entry.timestamp or None if first else None
+        item["first_said_at"] = entry_time(first.entry) or None if first else None
     if r.warnings:
         item["parse_warnings"] = r.warnings
     multi = len(args.query) > 1
@@ -3843,7 +3844,10 @@ def cmd_stats(args) -> int:
         prev = provider_last.get(s.provider)
         if prev is None or ts > prev:
             provider_last[s.provider] = ts
-        day = ts.astimezone().date()
+        try:
+            day = ts.astimezone().date()
+        except OverflowError:
+            continue  # 0001-01-01, a common zero time: outside any window
         if start <= day <= today:
             counts[(day - start).days] += 1
 

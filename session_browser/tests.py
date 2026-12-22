@@ -6493,6 +6493,14 @@ class TestReadingFilter:
             await pilot.pause()
             assert shown() == [0, 2]
 
+    @pytest.mark.parametrize("stamp", [1780653720, None, ["2026"]])
+    async def test_a_time_that_is_not_text_is_not_shown(self, stamp):
+        from session_browser.app import TranscriptEntryWidget
+
+        shown = TranscriptEntryWidget(TranscriptEntry("user", "hi", stamp), 0, 0)
+        untimed = TranscriptEntryWidget(TranscriptEntry("user", "hi"), 0, 0)
+        assert shown._header_markup() == untimed._header_markup()
+
     async def test_a_pi_skill_folds_to_what_was_typed(self):
         """The skill's own file is folded away, the preview is the line the
         person typed after the command, and the header names the skill."""
