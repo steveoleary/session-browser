@@ -1088,6 +1088,7 @@ class TestBuildingInWorkerProcesses:
             for i in range(n)
         ]
 
+    @pytest.mark.usefixtures("worker_processes")
     def test_a_large_first_build_is_routed_to_processes(self, tmp_path):
         sessions = self._many(tmp_path)
         with (
@@ -1112,6 +1113,7 @@ class TestBuildingInWorkerProcesses:
             search_sessions(sessions, "wombat")
         route.assert_not_called()
 
+    @pytest.mark.usefixtures("worker_processes")
     def test_real_worker_processes_write_a_cache_the_parent_can_read(
         self, tmp_path, cache_home
     ):
@@ -1125,8 +1127,7 @@ class TestBuildingInWorkerProcesses:
             for i, s in enumerate(sessions)
         ]
         stored = transcript_mod._store_in_processes(jobs, None)
-        if stored is transcript_mod._PROC_FALLBACK:
-            pytest.skip("worker processes unavailable here")
+        assert stored is not transcript_mod._PROC_FALLBACK, "no worker process ran"
         assert stored == set(range(len(sessions)))
         assert len(_files(cache_home, ".txt")) == len(sessions)
         with patch.object(transcript_mod, "_parse_entries") as parse:

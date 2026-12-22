@@ -4647,6 +4647,7 @@ class TestProcessPoolParse:
             True
         ] * len(sessions), "caller's Session object must survive"
 
+    @pytest.mark.usefixtures("worker_processes")
     def test_entries_never_returned_by_process_path(self, tmp_path):
         """keep_entries=False is the only shape sent to processes, so no
         result may come back carrying entries."""
@@ -4655,6 +4656,7 @@ class TestProcessPoolParse:
             results = search_sessions(sessions, "wombat")
         assert all(r.entries is None for r in results)
 
+    @pytest.mark.usefixtures("worker_processes")
     def test_keep_entries_stays_on_threads(self, tmp_path):
         sessions = self._corpus(tmp_path)
         with (
@@ -4727,6 +4729,7 @@ class TestProcessPoolParse:
             got = search_sessions(sessions, "wombat")
         assert [_result_view(r) for r in got] == expected
 
+    @pytest.mark.usefixtures("worker_processes")
     def test_broken_pool_falls_back_to_threads(self, tmp_path):
         sessions = self._corpus(tmp_path)
         expected = [_result_view(r) for r in search_sessions(sessions, "wombat")]
@@ -4736,9 +4739,10 @@ class TestProcessPoolParse:
                 transcript_mod,
                 "ProcessPoolExecutor",
                 side_effect=OSError("no processes for you"),
-            ),
+            ) as pool,
         ):
             got = search_sessions(sessions, "wombat")
+        assert pool.called, "the thread path was compared against itself"
         assert [_result_view(r) for r in got] == expected
 
     def test_pool_rejected_when_main_module_is_not_a_file(self):
@@ -4783,6 +4787,7 @@ class TestProcessPoolParse:
         for r in results:
             assert r.match_count in (0, truth[r.session.id])
 
+    @pytest.mark.usefixtures("worker_processes")
     def test_unreadable_sessions_report_identically_via_processes(self, tmp_path):
         """A worker must reproduce the thread path's unreadable warnings
         verbatim: same flag, same message text."""
