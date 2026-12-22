@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from dataclasses import replace
 from datetime import UTC
 from pathlib import Path
 from unittest.mock import patch
@@ -949,6 +950,209 @@ class TestAround:
         code, _, err = cli("list", "--around", "zzz")
         assert code == 1
         assert json.loads(err)["error"]["code"] == "unknown_session"
+
+
+class TestAfterBefore:
+    """--after/--before: bounds taken from a session instead of typed."""
+
+    def test_after_keeps_what_came_later_and_leaves_the_anchor_out(self, cli):
+        code, out, _ = cli("list", "--after", "codex:bbb")
+        assert code == 0
+        assert _ids(out) == ["claude:ccc"]
+
+    def test_before_is_the_mirror(self, cli):
+        _, out, _ = cli("list", "--before", "codex:bbb")
+        assert _ids(out) == ["claude:aaa"]
+
+    def test_a_later_session_of_the_same_day_is_found(self, cli, sessions):
+        """The case the flag is for: the next day typed into --since misses
+        the session that reopened the question two hours later."""
+        sessions.append(
+            replace(sessions[1], id="ddd", updated_at="2026-06-05T12:00:00+00:00")
+        )
+        _, out, _ = cli("list", "--since", "2026-06-06")
+        assert _ids(out) == ["claude:ccc"]
+        _, out, _ = cli("list", "--after", "codex:bbb")
+        assert _ids(out) == ["claude:ccc", "codex:ddd"]
+
+    def test_the_bound_is_inclusive_on_both_sides(self, cli, sessions):
+        """A session last active at the very same instant is not the anchor,
+        and nothing says which of the two came first."""
+        sessions.append(replace(sessions[1], id="twin"))
+        for flag in ("--after", "--before"):
+            _, out, _ = cli("list", flag, "codex:bbb")
+            assert "codex:twin" in _ids(out)
+            assert "codex:bbb" not in _ids(out)
+
+    @pytest.mark.parametrize("ident", ["codex:bbb", "bbb", "codex:b", "bb"])
+    def test_every_id_form_get_takes(self, cli, ident):
+        _, out, _ = cli("list", "--after", ident)
+        assert _ids(out) == ["claude:ccc"]
+        _, out, _ = cli("list", "--before", ident)
+        assert _ids(out) == ["claude:aaa"]
+
+    def test_both_give_the_span_between_two_sessions(self, cli):
+        _, out, _ = cli("list", "--after", "claude:aaa", "--before", "claude:ccc")
+        assert _ids(out) == ["codex:bbb"]
+        assert "warnings" not in json.loads(out)
+
+    def test_anchors_the_wrong_way_round_say_so(self, cli):
+        code, out, _ = cli("list", "--after", "claude:ccc", "--before", "claude:aaa")
+        assert code == 0
+        data = json.loads(out)
+        assert data["sessions"] == []
+        [warning] = data["warnings"]
+        assert warning == (
+            "no session can match: --after claude:ccc starts the window at "
+            "2026-06-09T10:00:00+00:00 and --before claude:aaa ends it at "
+            "2026-06-01T10:00:00+00:00"
+        )
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ("--after", "claude:ccc", "--until", "2026-06-05"),
+            ("--since", "2026-06-05", "--before", "claude:aaa"),
+            # --until's day ends at the instant --since's begins, so the one
+            # moment they share is outside the window.
+            ("--since", "2026-06-05", "--until", "2026-06-04"),
+        ],
+    )
+    def test_any_window_that_ends_before_it_starts_says_so(self, cli, argv):
+        _, out, _ = cli("search", "wombat", *argv)
+        data = json.loads(out)
+        assert data["results"] == []
+        assert [w for w in data["warnings"] if "no session can match" in w]
+        _, out, _ = cli("stats", "--format", "json", *argv)
+        data = json.loads(out)
+        assert data["total"] == 0
+        assert len(data["warnings"]) == 1
+
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            # The date is the later lower bound, then the anchor is.
+            (("--after", "claude:aaa", "--since", "2026-06-06"), ["claude:ccc"]),
+            (("--after", "codex:bbb", "--since", "2026-06-01"), ["claude:ccc"]),
+            # Likewise for the earlier upper bound.
+            (("--before", "claude:ccc", "--until", "2026-06-02"), ["claude:aaa"]),
+            (("--before", "codex:bbb", "--until", "2026-06-30"), ["claude:aaa"]),
+            # A date-only --until still takes in its whole day.
+            (("--after", "claude:aaa", "--until", "2026-06-05"), ["codex:bbb"]),
+        ],
+    )
+    def test_the_tighter_of_an_anchor_and_a_date_wins(self, cli, argv, expected):
+        _, out, _ = cli("list", *argv)
+        assert _ids(out) == expected
+
+    @pytest.mark.parametrize("flag", ["--after", "--before"])
+    def test_around_is_refused(self, cli, flag):
+        code, _, err = cli("list", "--around", "codex:bbb", flag, "claude:aaa")
+        assert code == 1
+        error = json.loads(err)["error"]
+        assert error["code"] == "invalid_filter"
+        assert "--after/--before" in error["message"]
+
+    @pytest.mark.parametrize(
+        ("argv", "hint"),
+        [
+            # Another provider's anchor is scanned for as well.
+            (("--after", "codex:bbb"), [["claude", "codex"]]),
+            (("--after", "claude:aaa"), [["claude"]]),
+            (("--after", "codex:bbb", "--before", "pi:x"), [["claude", "codex", "pi"]]),
+            # An id that names no provider may be under any of them.
+            (("--after", "bbb"), [None]),
+            (("--after", "codex:bbb", "--before", "ccc"), [None]),
+        ],
+    )
+    def test_the_anchors_provider_is_discovered_too(
+        self, sessions, monkeypatch, capsys, argv, hint
+    ):
+        hints = []
+
+        def fake(providers=None):
+            hints.append(providers)
+            return [*sessions, replace(sessions[2], id="x", provider="pi")]
+
+        monkeypatch.setattr("session_browser.cli.discover_all", fake)
+        assert run_cli(["list", "--provider", "claude", *argv]) == 0
+        assert {i.partition(":")[0] for i in _ids(capsys.readouterr().out)} <= {
+            "claude"
+        }
+        assert hints == hint
+
+    def test_an_anchor_of_another_provider_bounds_the_one_asked_for(self, cli):
+        _, out, _ = cli("list", "--provider", "claude", "--after", "codex:bbb")
+        assert _ids(out) == ["claude:ccc"]
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ("--cwd", "projC"),
+            ("--repo", "gamma"),
+            ("--exclude-cwd", "projB"),
+            ("--provider", "claude"),
+        ],
+    )
+    def test_filters_that_drop_the_anchor_do_not_lose_the_bound(self, cli, argv):
+        code, out, _ = cli("list", "--after", "codex:bbb", *argv)
+        assert code == 0
+        assert _ids(out) == ["claude:ccc"]
+
+    def test_an_ignored_session_still_anchors(self, cli, ignore_file):
+        ignore_file("projB/\n")
+        code, out, _ = cli("list", "--after", "codex:bbb")
+        assert code == 0
+        assert _ids(out) == ["claude:ccc"]
+
+    def test_the_callers_own_session_anchors_without_a_word_about_it(
+        self, cli, monkeypatch
+    ):
+        monkeypatch.setenv("CODEX_THREAD_ID", "bbb")
+        _, out, _ = cli("list", "--after", "codex:bbb")
+        data = json.loads(out)
+        assert _ids(out) == ["claude:ccc"]
+        assert "warnings" not in data
+
+    def test_every_filtering_command_takes_them_and_echoes_them(self, cli):
+        argv = ("--after", "claude:aaa", "--before", "claude:ccc")
+        _, out, _ = cli("search", "quokka", "wombat", "--mode", "ids", *argv)
+        data = json.loads(out)
+        assert _ids(out, "results") == ["codex:bbb"]
+        echoed = [data["filters"]]
+        _, out, _ = cli("stats", "--format", "json", *argv)
+        data = json.loads(out)
+        assert data["total"] == 1
+        echoed.append(data["filters"])
+        _, out, _ = cli("calls", "wombat", *argv)
+        echoed.append(json.loads(out)["filters"])
+        for filters in echoed:
+            assert filters["after"] == "claude:aaa"
+            assert filters["before"] == "claude:ccc"
+
+    def test_unknown_ambiguous_and_untimed_anchors_are_errors(self, cli, sessions):
+        sessions.append(replace(sessions[1], id="bbc", updated_at=""))
+        for ident, code_ in (
+            ("claude:zzz", "unknown_session"),
+            ("bb", "ambiguous_session"),
+            ("codex:bbc", "invalid_filter"),
+        ):
+            code, _, err = cli("list", "--after", ident)
+            assert code == 1
+            assert json.loads(err)["error"]["code"] == code_
+
+    @pytest.mark.parametrize("value", ["2026-06-05", "yesterday", "-1d"])
+    def test_a_date_is_answered_with_the_flag_that_takes_one(self, cli, value):
+        """git log --after takes a date, so this one will be given them."""
+        code, _, err = cli("list", "--after", value)
+        assert code == 1
+        assert f"use --since {value}" in json.loads(err)["error"]["message"]
+        code, _, err = cli("list", "--before", value)
+        assert f"use --until {value}" in json.loads(err)["error"]["message"]
+
+    def test_given_twice_is_refused(self, cli):
+        with pytest.raises(SystemExit):
+            cli("list", "--after", "claude:aaa", "--after", "codex:bbb")
 
 
 class TestListSortAndTruncation:

@@ -97,6 +97,8 @@ _FILTER_KEYS = (
     "model",
     "since",
     "until",
+    "after",
+    "before",
     "around",
     "window",
     "limit",
@@ -425,7 +427,9 @@ class CliError(Exception):
 # relative bounds (e.g. "-30x") still reach _parse_date, which reports them
 # as a structured invalid_date error. --window documents the dashless form
 # ("1d") but habits from --since/--until make "-1d" likely, so it merges too.
-_DATE_FLAGS = ("--since", "--until", "--window")
+# --after and --before take a session, and git's take a date: merged, "-1d"
+# reaches the error that names the flag it belongs to.
+_DATE_FLAGS = ("--since", "--until", "--window", "--after", "--before")
 
 
 def _normalize_argv(argv: list[str]) -> list[str]:
@@ -939,7 +943,8 @@ def _add_filter_args(p: argparse.ArgumentParser) -> None:
         help="lower bound on last activity (newest message, not "
         "file mtime): ISO 8601, today, yesterday, or relative like "
         "-30m/-2h/-1d/-1w; a date-only value means from the "
-        "start of that day (today and yesterday: local midnight)",
+        "start of that day (today and yesterday: local midnight). For what "
+        "came after a session you already have, --after takes the session",
     )
     p.add_argument(
         "--until",
@@ -950,6 +955,27 @@ def _add_filter_args(p: argparse.ArgumentParser) -> None:
         "whole day",
     )
     p.add_argument(
+        "--after",
+        action=_Once,
+        metavar="SESSION",
+        help="keep sessions whose last activity is at or after this "
+        "session's (same id forms as `get`: provider:id, raw id, or a unique "
+        "prefix); the session itself is left out. For checking whether what "
+        "it decided was changed later: it has the later sessions of the same "
+        "day, which a date typed into --since can miss. The session is found "
+        "whatever the other filters are, which apply to the results only. "
+        "Combines with --before, --since and --until, and the tighter bound "
+        "wins; not with --around",
+    )
+    p.add_argument(
+        "--before",
+        action=_Once,
+        metavar="SESSION",
+        help="keep sessions whose last activity is at or before this "
+        "session's, itself left out: --after's mirror. Both together give the "
+        "span between two sessions",
+    )
+    p.add_argument(
         "--around",
         action=_Once,
         metavar="SESSION",
@@ -958,7 +984,8 @@ def _add_filter_args(p: argparse.ArgumentParser) -> None:
         "forms as `get`: provider:id, raw id, or a unique "
         "prefix); the anchor itself is excluded, results "
         'sort nearest-first and carry a signed "offset" '
-        "from the anchor; not combinable with --since/--until",
+        "from the anchor; not combinable with --since/--until or "
+        "--after/--before",
     )
     p.add_argument(
         "--window",
@@ -1131,30 +1158,92 @@ class _Bounds:
         return ts < self.upper if self.upper_exclusive else ts <= self.upper
 
 
-def _resolve_bounds(sessions: list[Session], args) -> _Bounds:
-    """Turn --since/--until or --around into one window.
+def _resolve_bounds(
+    sessions: list[Session], args, warnings: list[str] | None = None
+) -> _Bounds:
+    """Turn the date and anchor flags into one window.
 
     An anchor is looked up in the *unfiltered* session list, so it resolves
     even when other filters would drop it (the caller's own live session is
     the expected anchor: "what else was I doing around this?")."""
     around = getattr(args, "around", None)
-    if not around:
-        if getattr(args, "window", None):
-            raise CliError("--window requires --around", code="invalid_filter")
-        lower = _parse_date(args.since, "--since") if args.since else None
-        upper, exclusive = _until_bound(args.until) if args.until else (None, False)
-        return _Bounds(lower, upper, exclusive)
-    if getattr(args, "since", None) or getattr(args, "until", None):
-        raise CliError(
-            "--around cannot be combined with --since/--until "
-            "(it derives both bounds from the anchor; adjust "
-            "--window instead)",
-            code="invalid_filter",
+    after = getattr(args, "after", None)
+    before = getattr(args, "before", None)
+    if around:
+        for clash, given in (
+            ("--since/--until", args.since or args.until),
+            ("--after/--before", after or before),
+        ):
+            if given:
+                raise CliError(
+                    f"--around cannot be combined with {clash} "
+                    "(it derives both bounds from the anchor; adjust "
+                    "--window instead)",
+                    code="invalid_filter",
+                )
+        anchor = resolve_session(sessions, around)
+        ts = _anchor_time(anchor, "--around")
+        half = _parse_window(getattr(args, "window", None))
+        return _Bounds(ts - half, ts + half, leave_out=(anchor,), around=ts)
+    if getattr(args, "window", None):
+        raise CliError("--window requires --around", code="invalid_filter")
+    # Each bound with the flag that set it, so that a window nothing can be
+    # inside is reported in the words it was asked for in.
+    lows: list[tuple[datetime, str]] = []
+    highs: list[tuple[datetime, bool, str]] = []
+    leave_out: list[Session] = []
+    if args.since:
+        lows.append((_parse_date(args.since, "--since"), f"--since {args.since}"))
+    if after:
+        anchor = _bound_anchor(sessions, after, "--after", "--since")
+        lows.append((_anchor_time(anchor, "--after"), f"--after {after}"))
+        leave_out.append(anchor)
+    if args.until:
+        ts, exclusive = _until_bound(args.until)
+        highs.append((ts, not exclusive, f"--until {args.until}"))
+    if before:
+        anchor = _bound_anchor(sessions, before, "--before", "--until")
+        highs.append((_anchor_time(anchor, "--before"), True, f"--before {before}"))
+        leave_out.append(anchor)
+    # The tighter of each. At one instant the exclusive upper bound is the
+    # tighter, and its False sorts first.
+    lower, low_flag = max(lows, key=lambda b: b[0], default=(None, ""))
+    upper, inclusive, high_flag = min(
+        highs, key=lambda b: b[:2], default=(None, True, "")
+    )
+    bounds = _Bounds(lower, upper, not inclusive, tuple(leave_out))
+    if lower is not None and not bounds.holds(lower) and warnings is not None:
+        # Anchors taken in the wrong order are the likely way here, and an
+        # empty list would read as "nothing happened in between".
+        warnings.append(
+            f"no session can match: {low_flag} starts the window at "
+            f"{lower.isoformat()} and {high_flag} ends it at {upper.isoformat()}"
         )
-    anchor = resolve_session(sessions, around)
-    ts = _anchor_time(anchor, "--around")
-    half = _parse_window(getattr(args, "window", None))
-    return _Bounds(ts - half, ts + half, leave_out=(anchor,), around=ts)
+    return bounds
+
+
+def _bound_anchor(
+    sessions: list[Session], ident: str, flag: str, date_flag: str
+) -> Session:
+    """The session --after or --before names. git log's flags of the same
+    names take a date, so a date here is answered with the flag that does."""
+    try:
+        return resolve_session(sessions, ident)
+    except CliError as exc:
+        if exc.code == "unknown_session" and _reads_as_date(ident):
+            raise CliError(
+                f"{flag} takes a session, not a date: use {date_flag} {ident}",
+                code="invalid_filter",
+            ) from None
+        raise
+
+
+def _reads_as_date(value: str) -> bool:
+    try:
+        _parse_date(value, "")
+    except CliError:
+        return False
+    return True
 
 
 def _until_bound(value: str) -> tuple[datetime, bool]:
@@ -1309,7 +1398,7 @@ def apply_filters(
                 path_components=True,
             )
     if bounds is None:
-        bounds = _resolve_bounds(sessions, args)
+        bounds = _resolve_bounds(sessions, args, warnings)
     if bounds.leave_out:
         out = [s for s in out if all(s is not x for x in bounds.leave_out)]
     if bounds.lower is not None or bounds.upper is not None:
@@ -1527,6 +1616,16 @@ def _discover(args) -> list[Session]:
     around_provider, sep, _ = (getattr(args, "around", None) or "").partition(":")
     if sep and around_provider in ALL_SCANNERS and around_provider != provider:
         providers.append(around_provider)
+    # So may an --after or --before anchor. One that names no provider could
+    # be under any, so there is no scanner to leave out.
+    for ident in (getattr(args, "after", None), getattr(args, "before", None)):
+        if not ident:
+            continue
+        named, sep, _ = ident.partition(":")
+        if not (sep and named in ALL_SCANNERS):
+            return discover_all()
+        if named not in providers:
+            providers.append(named)
     return discover_all(providers=providers)
 
 
@@ -1703,7 +1802,7 @@ def cmd_list(args) -> int:
         )
     warnings: list[str] = []
     discovered = _discover(args)
-    bounds = _resolve_bounds(discovered, args)
+    bounds = _resolve_bounds(discovered, args, warnings)
     around = bounds.around
     # Defer the limit so the drop can be counted and reported. It is still
     # applied before the entry counts below, which are the only I/O here —
@@ -2518,7 +2617,7 @@ def cmd_search(args) -> int:
     roles = _parse_roles(getattr(args, "role", None))
     warnings: list[str] = []
     discovered = _discover(args)
-    bounds = _resolve_bounds(discovered, args)
+    bounds = _resolve_bounds(discovered, args, warnings)
     anchor_ts = bounds.around
     candidates = apply_filters(
         discovered, args, bounds=bounds, apply_limit=False, warnings=warnings
@@ -2952,6 +3051,8 @@ def _filters_dict(args) -> dict:
         "model": getattr(args, "model", None),
         "since": args.since,
         "until": args.until,
+        "after": getattr(args, "after", None),
+        "before": getattr(args, "before", None),
         "around": getattr(args, "around", None),
         "window": getattr(args, "window", None),
         "limit": args.limit,
