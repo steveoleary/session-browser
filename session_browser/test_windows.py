@@ -1193,6 +1193,21 @@ class TestPathsOnWindows:
         }
         assert len(same) == 1
 
+    def test_a_rollout_on_a_share_that_is_away_costs_only_itself(
+        self, windows_paths, monkeypatch
+    ):
+        real = discovery.os.path.realpath
+
+        def realpath(path, **kwargs):
+            if path.startswith("/srv"):
+                raise OSError(64, "The specified network name is no longer available")
+            return real(path, **kwargs)
+
+        monkeypatch.setattr(discovery.os.path, "realpath", realpath)
+        resolve = discovery._realpath_by_directory()
+        assert resolve("/srv/home/R-1.jsonl") == paths.fold("/srv/home/R-1.jsonl")
+        assert resolve("/Users/test/R-1.jsonl") == resolve("/users/TEST/r-1.jsonl")
+
     def test_a_directory_is_recorded_without_rusts_prefix(
         self, windows_paths, monkeypatch
     ):

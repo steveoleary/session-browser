@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -773,9 +774,16 @@ def _realpath_by_directory() -> Callable[[str], str]:
         return os.path.realpath(joined) if os.path.islink(joined) else joined
 
     if paths.flavour.sep == "\\":
-        # The index may spell a rollout in another case than the walk does, or
-        # with Rust's \\\\?\\ in front.
-        return lambda path: paths.fold(resolve(path))
+
+        def windows(path: str) -> str:
+            # The index may spell a rollout in another case than the walk does,
+            # with Rust's \\?\ in front, or on a share that does not answer,
+            # of which Windows raises.
+            with contextlib.suppress(OSError):
+                path = resolve(path)
+            return paths.fold(path)
+
+        return windows
     return resolve
 
 
